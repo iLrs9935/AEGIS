@@ -74,9 +74,9 @@ class LocalizationTests(QtTestCase):
                 # Persistence is tested separately; no real user settings are changed.
                 root.return_value = Path(os.devnull) / "unwritable"
                 window.set_ui_language("zh")
-                self.assertEqual(window.btn_run.text(), "▶ 运行")
+                self.assertEqual(window.btn_run.text(), "运行")
                 window.set_ui_language("en")
-            self.assertEqual(window.btn_run.text(), "▶ Run")
+            self.assertEqual(window.btn_run.text(), "Run")
             self.assertEqual(window.inspector.title.text(), "Route value")
             window.inspector._commit_node_name()
             self.assertEqual(node.name, "按 found 分支")
@@ -93,13 +93,13 @@ class LocalizationTests(QtTestCase):
     def test_unknown_user_text_is_preserved(self):
         self.assertEqual(tr("用户自行填写的业务数据 123"), "用户自行填写的业务数据 123")
 
-    def test_v301_title_updates_in_both_languages(self):
+    def test_v302_title_updates_in_both_languages(self):
         window = MainWindow()
         try:
-            self.assertEqual(window.windowTitle(), "AEGIS 3.0.1 - Command Terminal")
+            self.assertEqual(window.windowTitle(), "AEGIS 3.0.2 - Command Terminal")
             window.set_ui_language("zh", persist=False)
-            self.assertEqual(window.windowTitle(), "AEGIS 3.0.1 - 战术指挥终端")
+            self.assertEqual(window.windowTitle(), "AEGIS 3.0.2 - 战术指挥终端")
             window.set_ui_language("en", persist=False)
-            self.assertEqual(window.windowTitle(), "AEGIS 3.0.1 - Command Terminal")
+            self.assertEqual(window.windowTitle(), "AEGIS 3.0.2 - Command Terminal")
         finally:
             window.close()

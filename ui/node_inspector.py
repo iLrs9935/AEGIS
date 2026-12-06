@@ -16,10 +16,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .material import FrostedPanel
+from .node_help import wiring_note
 from .theme import Theme
 
 
-class NodeInspector(QWidget):
+class NodeInspector(FrostedPanel):
     """n8n-style right-side configuration panel for the selected node."""
 
     MODE_LABELS = {
@@ -46,7 +48,7 @@ class NodeInspector(QWidget):
         self.setMaximumWidth(460)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(5, 5, 5, 5)
         root.setSpacing(0)
 
         self.header = QFrame()
@@ -55,7 +57,7 @@ class NodeInspector(QWidget):
         header_layout.setContentsMargins(20, 18, 20, 16)
         header_layout.setSpacing(7)
 
-        self.eyebrow = QLabel("NODE CONFIGURATION")
+        self.eyebrow = QLabel("节点配置")
         self.title = QLineEdit("未选择节点")
         self.title.setObjectName("nodeNameEditor")
         self.title.setFrame(False)
@@ -105,37 +107,52 @@ class NodeInspector(QWidget):
         routing_layout.setContentsMargins(20, 14, 20, 14)
         routing_layout.setSpacing(7)
 
-        self.routing_title = QLabel("信号路由")
-        self.routing_help = QLabel(
-            "边上只传递一个 value。输入类型不合法时，本次工作流会立即停止。"
-        )
+        self.routing_title = QLabel("输入来源")
+        self.sources = QLabel()
+        self.sources.setTextFormat(Qt.TextFormat.PlainText)
+        self.sources.setWordWrap(True)
+        self.route_hint = QLabel()
+        self.route_hint.setWordWrap(True)
+        self.route_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.routing_help = QLabel()
         self.routing_help.setWordWrap(True)
-        routing_layout.addWidget(self.routing_title)
         routing_layout.addWidget(self.routing_help)
+        routing_layout.addWidget(self.routing_title)
+        routing_layout.addWidget(self.sources)
+        routing_layout.addWidget(self.route_hint)
+
+        self.advanced_toggle = QCheckBox("高级信号设置")
+        routing_layout.addWidget(self.advanced_toggle)
+        advanced = QWidget()
+        advanced_layout = QVBoxLayout(advanced)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        routing_layout.addWidget(advanced)
+        self.advanced_toggle.toggled.connect(advanced.setVisible)
+        advanced.hide()
 
         output_port_label = QLabel("正在配置的输出点")
         self.output_port_combo = QComboBox()
         self.output_port_combo.currentTextChanged.connect(
             self._on_output_port_changed
         )
-        routing_layout.addWidget(output_port_label)
-        routing_layout.addWidget(self.output_port_combo)
+        advanced_layout.addWidget(output_port_label)
+        advanced_layout.addWidget(self.output_port_combo)
 
         self.output_value = QLineEdit()
         self.output_value.setPlaceholderText(tr("留空使用节点结果；可填 true、5、文本或对象"))
         self.output_value.textChanged.connect(self._on_signal_routing_changed)
-        routing_layout.addWidget(QLabel("value 覆盖值（可选）"))
-        routing_layout.addWidget(self.output_value)
+        advanced_layout.addWidget(QLabel("value 覆盖值（可选）"))
+        advanced_layout.addWidget(self.output_value)
 
         self.input_type = QComboBox()
         self.input_type.addItems(self.VALUE_TYPE_LABELS.keys())
         self.input_type.currentTextChanged.connect(self._on_signal_routing_changed)
-        routing_layout.addWidget(QLabel("接收 value 类型"))
-        routing_layout.addWidget(self.input_type)
+        advanced_layout.addWidget(QLabel("接收 value 类型"))
+        advanced_layout.addWidget(self.input_type)
 
         self.input_required = QCheckBox("必须收到非 null 的上游 value")
         self.input_required.stateChanged.connect(self._on_signal_routing_changed)
-        routing_layout.addWidget(self.input_required)
+        advanced_layout.addWidget(self.input_required)
 
         self.section_label = QLabel("参数")
         self.section_label.setContentsMargins(20, 14, 20, 4)
@@ -163,6 +180,7 @@ class NodeInspector(QWidget):
 
     def _detach_form(self):
         if self._active_form:
+            self._active_form.config_changed.disconnect(self.refresh_wiring)
             self.form_layout.removeWidget(self._active_form)
             self._active_form.hide()
             self._active_form.setParent(None)
@@ -181,7 +199,7 @@ class NodeInspector(QWidget):
         self.empty_label.setText(message)
         self.empty_label.show()
         self.controls.setEnabled(False)
-        self.routing_panel.setEnabled(False)
+        self.routing_panel.hide()
         self.section_label.setText("参数")
 
     def show_selection(self, count):
@@ -198,7 +216,7 @@ class NodeInspector(QWidget):
         self.current_node = node
         self.empty_label.hide()
         self.controls.setEnabled(True)
-        self.routing_panel.setEnabled(True)
+        self.routing_panel.show()
         self.title.blockSignals(True)
         self._displayed_node_name = tr(node.name)
         self.title.setText(self._displayed_node_name)
@@ -224,6 +242,7 @@ class NodeInspector(QWidget):
 
         if node.widget:
             self._active_form = node.widget
+            node.widget.config_changed.connect(self.refresh_wiring)
             self.form_layout.insertWidget(2, node.widget)
             node.widget.show()
         else:
@@ -231,10 +250,45 @@ class NodeInspector(QWidget):
             self.empty_label.show()
         self.refresh_node_state()
 
+    def refresh_wiring(self):
+        node = self.current_node
+        if node is None:
+            return
+        self.routing_help.setText(wiring_note(node.node_type))
+        scene = node.scene()
+        sources = []
+        hints = []
+        forward_count = 0
+        config = node.get_config()
+        for inp, out, edge in getattr(scene, "connections", []):
+            if inp.parentItem() is node:
+                label = f"{tr(out.parentItem().name)} · {tr(out.name)}"
+                if (node.node_type in {"物理点击", "连续物理点击"} and config.get("坐标模式") == "指定坐标"
+                        and out.parentItem().node_type == "视觉寻图"):
+                    hints.append(tr("寻图未命中时没有坐标。右键寻图节点添加分支，再把“找到目标”接到此处。"))
+                if inp.name != "IN":
+                    label += f" → {inp.name}"
+                if edge.is_feedback:
+                    label += f"  ↩ {tr('回路')}"
+                else:
+                    forward_count += 1
+                sources.append(label)
+        if forward_count > 1:
+            sources.append(tr("多条进线会等全部分支结束，至少一条触发才执行。"))
+        self.sources.setText("\n".join(sources) if sources else tr("无进线"))
+        if not sources and "输入连线" in (config.get(key) for key in ("写入来源", "展示来源", "判断来源", "提示词来源")):
+            hints.append(tr("当前模式需要进线。连接上游，或在参数中切换来源。"))
+        for port, output in node.get_signal_config()["outputs"].items():
+            if output["value"].strip():
+                hints.append(f"{tr(port)} · {tr('使用固定输出值')}")
+        self.route_hint.setText("\n".join(dict.fromkeys(hints)))
+        self.route_hint.setVisible(bool(hints))
+
     def refresh_node_state(self):
         if not self.current_node:
             return
         node = self.current_node
+        self.refresh_wiring()
         self.toggle_disabled.setText("启用节点" if node.is_disabled else "禁用节点")
         badge_text = Theme.text_on_color(node.category_color).name()
         self.icon_badge.setStyleSheet(
@@ -326,17 +380,14 @@ class NodeInspector(QWidget):
             "value": self.output_value.text(),
         }
         self.current_node.set_signal_config(config)
+        self.refresh_wiring()
 
     def apply_theme(self):
         self.setStyleSheet(f"""
-            NodeInspector {{
-                background: {Theme.BG_COLOR.name()};
-                border-left: 1px solid {Theme.INPUT_BORDER};
-            }}
             QFrame {{ background: transparent; border: none; }}
             QLabel {{ color: {Theme.NODE_TEXT.name()}; background: transparent; }}
             QScrollArea, QScrollArea > QWidget > QWidget {{
-                background: {Theme.BG_COLOR.name()};
+                background: transparent;
                 border: none;
             }}
             QComboBox, QLineEdit {{
@@ -345,11 +396,13 @@ class NodeInspector(QWidget):
                 padding: 7px 9px; min-height: 22px;
             }}
             QPushButton {{
-                background: {Theme.NODE_BG.name()}; color: {Theme.NODE_TEXT.name()};
+                background: {Theme.glass_surface(Theme.NODE_BG)}; color: {Theme.NODE_TEXT.name()};
                 border: 1px solid {Theme.INPUT_BORDER}; border-radius: 7px;
                 padding: 8px;
             }}
-            QPushButton:hover {{ border-color: {Theme.PORT_BG_HOVER.name()}; }}
+            QPushButton:hover, QPushButton:focus, QComboBox:focus, QLineEdit:focus {{
+                border-color: {Theme.PORT_BG_HOVER.name()};
+            }}
             QCheckBox {{
                 color: {Theme.NODE_TEXT_DIM.name()};
                 spacing: 6px;
@@ -362,8 +415,9 @@ class NodeInspector(QWidget):
         # accidental underlines.
         self.header.setStyleSheet(f"""
             QFrame#inspectorHeader {{
-                background: {Theme.NODE_BG.name()};
-                border: none;
+                background: {Theme.glass_surface(Theme.NODE_BG)};
+                border: 1px solid {Theme.INPUT_BORDER};
+                border-radius: 11px;
             }}
         """)
         self.controls.setStyleSheet("""

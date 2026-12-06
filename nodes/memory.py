@@ -1,5 +1,6 @@
 # nodes/memory.py
 from core.event_bus import bus
+from core.signals import single_input_value
 
 from . import register_node
 
@@ -12,6 +13,7 @@ except ImportError as e:
 # 节点 1：写入记忆 (Data Injector)
 # ---------------------------------------------------------
 write_schema = {
+    "写入来源": ["输入连线", "面板固定值", "兼容旧接线"],
     "__out_ports__": ["已写入"],
     "记忆键名 (Key)": "llm_context",
     "要写入的值 (可接线)": "",
@@ -23,9 +25,16 @@ def memory_write_node(config, inputs):
     key = config.get("记忆键名 (Key)", "").strip()
 
     # 动态数据覆盖：优先用连线传来的数据，其次用面板手填的数据
-    val = inputs.get("要写入的值 (可接线)")
-    if val is None:
-        val = config.get("要写入的值 (可接线)", "")
+    source = config.get("写入来源", "兼容旧接线")
+    fixed = config.get("要写入的值 (可接线)", "")
+    if source == "输入连线":
+        val = single_input_value(inputs)
+    elif source == "面板固定值":
+        val = fixed
+    else:
+        val = inputs.get("要写入的值 (可接线)")
+        if val is None:
+            val = fixed
 
     if not key:
         raise Exception("❌ 无法写入：记忆键名(Key)不能为空！")
@@ -42,6 +51,7 @@ def memory_write_node(config, inputs):
 # 节点 2：提取记忆 (Data Extractor)
 # ---------------------------------------------------------
 read_schema = {
+    "输出内容": ["记忆原值", "带字段的对象"],
     "__out_ports__": ["提取成功", "无此记忆"],
     "记忆键名 (Key)": "llm_context",
 }
@@ -53,11 +63,15 @@ def memory_read_node(config, inputs):
     if not key:
         raise Exception("❌ 无法读取：记忆键名(Key)不能为空！")
 
-    val = vault.read(key)
+    missing = object()
+    val = vault.read(key, default=missing, strict=True)
 
-    if val is not None:
+    if val is not missing:
         bus.log_emitted.emit("SUCCESS", "Memory", f"📂 提取记忆成功 -> [Key: {key}]")
-        return {"status": "Success", "active_port": "提取成功", "提取的值": val}
+        result = {"status": "Success", "active_port": "提取成功", "提取的值": val}
+        if config.get("输出内容") == "记忆原值":
+            result["value"] = val
+        return result
     else:
         bus.log_emitted.emit(
             "WARN", "Memory", f"⚠️ 记忆保险库中未找到记录 -> [Key: {key}]"
@@ -82,12 +96,14 @@ def memory_delete_node(config, inputs):
         raise Exception("❌ 目标键名不能为空！")
 
     if key == "*":
-        vault.wipe_all()
+        if not vault.wipe_all():
+            raise RuntimeError("清空记忆失败")
         bus.log_emitted.emit(
             "ERROR", "Memory", "💥 警告：执行格式化指令！系统全盘记忆已彻底粉碎。"
         )
     else:
-        vault.delete(key)
+        if not vault.delete(key):
+            raise RuntimeError(f"删除记忆失败：{key}")
         bus.log_emitted.emit("INFO", "Memory", f"🗑️ 记忆簇已定点擦除 -> [Key: {key}]")
 
     return {"status": "Success", "active_port": "已清理"}

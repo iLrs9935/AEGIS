@@ -1,6 +1,8 @@
-from core.context import snapshot, mutate
+from contextlib import nullcontext
+from core.context import ExecutionContext, snapshot
 # nodes/ai.py
 from core.event_bus import bus
+from core.signals import single_input_value
 from functions.func_ai import generate_chat, load_model, unload_model
 from functions.func_logic import get_context_value, set_context_value
 from functions.func_memory import vault  # 👈 引入底层记忆武器库
@@ -43,6 +45,7 @@ def node_unload_llm(config, inputs):
 # 3. 数据处理：构建提示词 (旧版遗留，适配非Chat模型)
 # ==========================================
 prompt_schema = {
+    "输出内容": ["提示词文本", "完成信号"],
     "__out_ports__": ["构建完成"],
     "节点标签": "战术分析 Prompt",
     "系统指令": "你是一个冷酷的战术AI，只回答指令。",
@@ -66,13 +69,15 @@ def node_build_prompt(config, inputs):
 
     full_prompt = f"System: {sys_prompt}\nUser: {user_content}\nAssistant:"
     set_context_value(context, out_var, full_prompt)
-    return {"status": "Success", "active_port": "构建完成"}
+    return {"status": "Success", "active_port": "构建完成",
+            "value": full_prompt if config.get("输出内容") == "提示词文本" else True}
 
 
 # ==========================================
 # 4. 执行机构：大模型推理
 # ==========================================
 infer_schema = {
+    "提示词来源": ["输入连线", "运行变量"],
     "__out_ports__": ["推理完成", "推理报错"],
     "节点标签": "执行战术推理",
     "读取Prompt变量": "messages_array",
@@ -87,7 +92,8 @@ def node_llm_inference(config, inputs):
     prompt_var = config.get("读取Prompt变量", "final_prompt")
     out_var = config.get("存入结果变量", "ai_decision")
 
-    prompt = get_context_value(context, prompt_var)
+    wired = config.get("提示词来源") == "输入连线"
+    prompt = single_input_value(inputs) if wired else get_context_value(context, prompt_var)
     if not prompt:
         bus.log_emitted.emit("ERROR", "AI_Node", "找不到 Prompt！")
         return {"status": "Success", "active_port": "推理报错"}
@@ -97,7 +103,7 @@ def node_llm_inference(config, inputs):
         result = generate_chat(prompt, max_tokens=config.get("最大生成长度", 1024))
         set_context_value(context, out_var, result)
         bus.log_emitted.emit("SUCCESS", "AI_Node", f"💡 演算完毕，已写入 [{out_var}]")
-        return {"status": "Success", "active_port": "推理完成"}
+        return {"status": "Success", "active_port": "推理完成", "value": result if wired else True}
     except Exception as e:
         bus.log_emitted.emit("ERROR", "AI_Node", f"💥 推理崩溃: {e}")
         return {"status": "Success", "active_port": "推理报错"}
@@ -107,6 +113,7 @@ def node_llm_inference(config, inputs):
 # 5. 记忆流：加载历史并追加新问题 (加入滑动窗口截断机制)
 # ==========================================
 load_chat_schema = {
+    "输出内容": ["消息数组", "完成信号"],
     "__out_ports__": ["组装完成"],
     "节点标签": "提取长期记忆",
     "记忆键名": "chat_history",
@@ -140,7 +147,9 @@ def node_load_chat(config, inputs):
     # 2. 核心：上下文滑动窗口截断逻辑
     # =========================================================
     # 我们需要预留 1 个位置给马上要塞进去的新问题 (user_text)
-    limit = max(1, max_msgs - 1)
+    limit = max(0, max_msgs - 1)
+    if limit == 0:
+        history = []
 
     if len(history) > limit:
         # 保护机制：如果第一条是系统设定 (system prompt)，绝对不能被裁掉
@@ -165,7 +174,8 @@ def node_load_chat(config, inputs):
         "Memory",
         f"📂 对话已就绪，当前共 {len(history)} 条记录 (上限: {max_msgs}条)。",
     )
-    return {"status": "Success", "active_port": "组装完成"}
+    return {"status": "Success", "active_port": "组装完成",
+            "value": history if config.get("输出内容") == "消息数组" else True}
 
 
 # ==========================================
@@ -187,18 +197,15 @@ def node_save_chat(config, inputs):
     ai_var = config.get("读取AI回复变量", "ai_decision").strip()
     context = inputs.get("__global_context__", {})
 
-    def append_reply(data):
+    edit = context.edit(array_var, ai_var) if isinstance(context, ExecutionContext) else nullcontext(context)
+    with edit as data:
         history = data.get(array_var)
-        ai_text = data.get(ai_var)
-        if isinstance(history, list) and ai_text:
-            history.append({"role": "assistant", "content": ai_text})
-            return list(history)
-        return None
-    history = mutate(context, append_reply)
-    if history is not None:
-
-        # 调用底层 Func (vault.write) 写入 SQLite
-        vault.write(vault_key, history)
-        bus.log_emitted.emit("SUCCESS", "Memory", "💾 AI 完整记忆轮回已更新至数据库。")
+        reply = data.get(ai_var)
+        if not isinstance(history, list) or not isinstance(reply, str) or not reply:
+            raise ValueError("保存对话需要消息数组和非空回复")
+        updated = [*history, {"role": "assistant", "content": reply}]
+        if not vault.write(vault_key, updated):
+            raise RuntimeError(f"对话写入失败：{vault_key}")
+        data[array_var] = updated
 
     return {"status": "Success", "active_port": "保存完成"}

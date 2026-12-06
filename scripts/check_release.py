@@ -132,11 +132,15 @@ def check_release(root: Path) -> int:
                 if check_json_credentials(data):
                     errors.append(f"{relative}: literal-private-json-configuration")
                 if "nodes" in data:
-                    ids = [node["id"] for node in data["nodes"]]
-                    if len(set(ids)) != len(ids):
+                    types = {node["id"]: node.get("type", node.get("name")) for node in data["nodes"]}
+                    if len(types) != len(data["nodes"]):
                         raise ValueError
                     for edge in data["edges"]:
-                        if edge["src_id"] not in ids or edge["tgt_id"] not in ids or edge["tgt_port"] != "IN":
+                        target_type = types[edge["tgt_id"]]
+                        ports = ("IN", "A", "B") if target_type == "多文本合并" else ("IN",)
+                        if edge["src_id"] not in types or edge["tgt_port"] not in ports:
+                            raise ValueError
+                        if "is_feedback" in edge and not isinstance(edge["is_feedback"], bool):
                             raise ValueError
         except (SyntaxError, ValueError, KeyError, TypeError):
             errors.append(f"{relative}: invalid-source-or-workflow")

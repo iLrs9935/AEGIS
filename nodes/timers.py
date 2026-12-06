@@ -1,8 +1,9 @@
-from core.context import mutate
 # nodes/timers.py
 import time
+import math
 
 from core.event_bus import bus
+from core.signals import single_input_value
 
 from . import register_node
 
@@ -14,15 +15,18 @@ except ImportError as e:
 # ---------------------------------------------------------
 # 强制等待
 # ---------------------------------------------------------
-wait_schema = {"等待时长(s)": "2.0"}
+wait_schema = {"等待时长(s)": "2.0", "输出内容": ["原样传递输入", "完成信号"]}
 
 
 @register_node(name="等待时间", category="时间", schema=wait_schema)
 def wait_node(config, inputs):
     duration = float(config.get("等待时长(s)", 2.0))
-    bus.log_emitted.emit("INFO", "时间", f"⏳ 强制等待 {duration} 秒...")
-    execute_sleep(duration)
-    return {"status": "Success"}
+    if not math.isfinite(duration) or duration < 0:
+        raise ValueError("等待时长必须是非负有限数")
+    value = single_input_value(inputs, default=True) if config.get("输出内容") == "原样传递输入" else True
+    if not execute_sleep(duration):
+        return {"status": "Cancelled"}
+    return {"status": "Success", "value": value}
 
 
 # ---------------------------------------------------------
@@ -38,35 +42,19 @@ timer_schema = {
 
 @register_node(name="脉冲计时器", category="时间", schema=timer_schema)
 def pulse_timer(config, inputs):
-    # 1. 提取配置
-    tag = config.get("节点标签", "未命名计时器")  # <-- 提取标签
     interval = float(config.get("监测间隔(s)", 30))
     max_time = float(config.get("最大超时(s)", 3600))
+    if not all(math.isfinite(value) and value >= 0 for value in (interval, max_time)):
+        raise ValueError("监测间隔和最大超时必须是非负有限数")
 
-    # 2. 获取上下文和唯一标识
     context = inputs.get("__global_context__", {})
-    node_id = inputs.get("__node_id__", "unknown")
-    start_time_key = f"timer_start_{node_id}"
-
-    now = time.time()
-    def tick(data):
-        start = data.setdefault(start_time_key, now)
-        elapsed = now - start
-        if elapsed >= max_time:
-            data.pop(start_time_key, None)
-        return elapsed
-    elapsed = mutate(context, tick)
-    if elapsed >= max_time:
-        bus.log_emitted.emit("ERROR", "时间", f"[{tag}] 达到最大监测时间 ({max_time}s)")
+    key = f"timer_start_{inputs.get('__node_id__', 'unknown')}"
+    now = time.monotonic()
+    started = context.setdefault(key, now)
+    remaining = max(0.0, started + max_time - now)
+    if remaining > 0 and not execute_sleep(min(interval, remaining)):
+        return {"status": "Cancelled"}
+    if remaining <= interval or time.monotonic() >= started + max_time:
+        context.pop(key, None)
         return {"status": "Success", "active_port": "超时跳出"}
-    else:
-        bus.log_emitted.emit(
-            "WARN",
-            "时间",
-            f"[{tag}] ⏳ 挂机中({elapsed:.1f}s)，沉睡 {interval}s 后发射下一次脉冲",
-        )
-        # 调用底层的挂起函数
-        from functions.func_system import execute_sleep  # 确保导入了正确的 sleep 函数
-
-        execute_sleep(interval)
-        return {"status": "Success", "active_port": "执行脉冲"}
+    return {"status": "Success", "active_port": "执行脉冲"}

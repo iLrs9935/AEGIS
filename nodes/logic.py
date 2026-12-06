@@ -1,7 +1,7 @@
 from core.context import mutate
 # nodes/logic.py
 from core.event_bus import bus
-from core.signals import parse_signal_value
+from core.signals import parse_signal_value, single_input_value
 from functions.func_logic import (
     check_logic_and,
     check_logic_or,
@@ -15,6 +15,7 @@ from . import register_node
 # 1. 信号暂存器 (Buffer) - 记事本
 # ==========================================
 buffer_schema = {
+    "输出内容": ["写入的布尔值", "完成信号"],
     "__out_ports__": ["继续"],
     "节点标签": "记录状态",
     "变量名": "ww_done",
@@ -32,13 +33,15 @@ def signal_buffer(config, inputs):
     set_context_value(context, var_name, val)
 
     bus.log_emitted.emit("INFO", "Logic", f"[{tag}] 📝 变量 [{var_name}] 已存入: {val}")
-    return {"status": "Success", "active_port": "继续"}
+    return {"status": "Success", "active_port": "继续",
+            "value": val if config.get("输出内容") == "写入的布尔值" else True}
 
 
 # ==========================================
 # 2. 逻辑中继器 (Relay) - 条件开关
 # ==========================================
 relay_schema = {
+    "判断来源": ["输入连线", "运行变量"],
     "__out_ports__": ["通过", "阻断"],
     "节点标签": "条件闸门",
     "控制变量名": "ww_done",
@@ -46,31 +49,39 @@ relay_schema = {
 }
 
 
+def _boolean(value):
+    if type(value) is not bool:
+        raise ValueError("逻辑门的输入必须是布尔值 true 或 false")
+    return value
+
+
+def _gate_result(passed, yes, no, wired):
+    return {"status": "Success", "active_port": yes if passed else no,
+            "value": passed if wired else True}
+
+
+def _boolean_inputs(inputs):
+    packets = inputs.get("__signals__") or []
+    if not packets:
+        return [_boolean(single_input_value(inputs))]
+    return [_boolean(packet["value"]) for packet in packets]
+
+
 @register_node(name="信号中继器", category="逻辑", schema=relay_schema)
 def signal_relay(config, inputs):
-    tag = config.get("节点标签", "中继器")
-    ctrl_var = config.get("控制变量名", "")
-    condition = config.get("通过条件") == "True"
-
-    context = inputs.get("__global_context__", {})
-    current_val = get_context_value(context, ctrl_var, default=False)
-
-    if current_val == condition:
-        bus.log_emitted.emit(
-            "SUCCESS", "Logic", f"[{tag}] 🟢 分支：【通过】 (变量 {ctrl_var} 符合条件)"
-        )
-        return {"status": "Success", "active_port": "通过"}
+    wired = config.get("判断来源") == "输入连线"
+    if wired:
+        value = _boolean(single_input_value(inputs))
     else:
-        bus.log_emitted.emit(
-            "WARN", "Logic", f"[{tag}] 🔴 分支：【阻断】 (变量 {ctrl_var} 不符条件)"
-        )
-        return {"status": "Success", "active_port": "阻断"}
+        value = get_context_value(inputs.get("__global_context__", {}), config.get("控制变量名", ""), False)
+    return _gate_result(value == (config.get("通过条件") == "True"), "通过", "阻断", wired)
 
 
 # ==========================================
 # 3. 逻辑与门 (AND) - 必须全员到齐
 # ==========================================
 and_gate_schema = {
+    "判断来源": ["输入连线", "运行变量"],
     "__out_ports__": ["全选通", "等待中"],
     "节点标签": "必须都完成",
     "检测信号列表": "ww_done,ark_done",  # 逗号分隔
@@ -79,28 +90,20 @@ and_gate_schema = {
 
 @register_node(name="逻辑与门", category="逻辑", schema=and_gate_schema)
 def logic_and_node(config, inputs):
-    tag = config.get("节点标签", "与门")
-    keys = config.get("检测信号列表", "").split(",")
-
-    context = inputs.get("__global_context__", {})
-    is_all_done = check_logic_and(context, keys)
-
-    if is_all_done:
-        bus.log_emitted.emit(
-            "SUCCESS", "Logic", f"[{tag}] 🎉 分支：【全选通】 (所有指定信号均为True)"
-        )
-        return {"status": "Success", "active_port": "全选通"}
+    wired = config.get("判断来源") == "输入连线"
+    if wired:
+        passed = all(_boolean_inputs(inputs))
     else:
-        bus.log_emitted.emit(
-            "INFO", "Logic", f"[{tag}] ⏳ 分支：【等待中】 (部分信号未准备好)"
-        )
-        return {"status": "Success", "active_port": "等待中"}
+        keys = config.get("检测信号列表", "").split(",")
+        passed = check_logic_and(inputs.get("__global_context__", {}), keys)
+    return _gate_result(passed, "全选通", "等待中", wired)
 
 
 # ==========================================
 # 4. 逻辑或门 (OR) - 只要有人出列就行
 # ==========================================
 or_gate_schema = {
+    "判断来源": ["输入连线", "运行变量"],
     "__out_ports__": ["有选通", "全无信号"],
     "节点标签": "任意完成即可",
     "检测信号列表": "ww_done,ark_done",  # 逗号分隔
@@ -109,28 +112,20 @@ or_gate_schema = {
 
 @register_node(name="逻辑或门", category="逻辑", schema=or_gate_schema)
 def logic_or_node(config, inputs):
-    tag = config.get("节点标签", "或门")
-    keys = config.get("检测信号列表", "").split(",")
-
-    context = inputs.get("__global_context__", {})
-    is_any_done = check_logic_or(context, keys)
-
-    if is_any_done:
-        bus.log_emitted.emit(
-            "SUCCESS", "Logic", f"[{tag}] ⚡ 分支：【有选通】 (检测到至少一个True信号)"
-        )
-        return {"status": "Success", "active_port": "有选通"}
+    wired = config.get("判断来源") == "输入连线"
+    if wired:
+        passed = any(_boolean_inputs(inputs))
     else:
-        bus.log_emitted.emit(
-            "INFO", "Logic", f"[{tag}] 🕳️ 分支：【全无信号】 (指定信号全为False或空)"
-        )
-        return {"status": "Success", "active_port": "全无信号"}
+        keys = config.get("检测信号列表", "").split(",")
+        passed = check_logic_or(inputs.get("__global_context__", {}), keys)
+    return _gate_result(passed, "有选通", "全无信号", wired)
 
 
 # ==========================================
 # 5. 逻辑非门 (NOT) - 专门抬杠
 # ==========================================
 not_gate_schema = {
+    "判断来源": ["输入连线", "运行变量"],
     "__out_ports__": ["无信号(通过)", "有信号(阻断)"],
     "节点标签": "非门拦截",
     "检测变量名": "bark_sent",
@@ -139,23 +134,12 @@ not_gate_schema = {
 
 @register_node(name="逻辑非门", category="逻辑", schema=not_gate_schema)
 def logic_not_node(config, inputs):
-    tag = config.get("节点标签", "非门")
-    key = config.get("检测变量名", "")
-
-    context = inputs.get("__global_context__", {})
-    # 如果没这个变量，或者变量是 False，非门就放行
-    current_val = get_context_value(context, key, default=False)
-
-    if not current_val:
-        bus.log_emitted.emit(
-            "SUCCESS", "Logic", f"[{tag}] 🟢 分支：【无信号(通过)】 (没检测到 {key})"
-        )
-        return {"status": "Success", "active_port": "无信号(通过)"}
+    wired = config.get("判断来源") == "输入连线"
+    if wired:
+        value = _boolean(single_input_value(inputs))
     else:
-        bus.log_emitted.emit(
-            "WARN", "Logic", f"[{tag}] 🛑 分支：【有信号(阻断)】 ({key} 已存在，拦截)"
-        )
-        return {"status": "Success", "active_port": "有信号(阻断)"}
+        value = get_context_value(inputs.get("__global_context__", {}), config.get("检测变量名", ""), False)
+    return _gate_result(not value, "无信号(通过)", "有信号(阻断)", wired)
 
 
 # nodes/logic.py (追加以下代码)
@@ -189,7 +173,7 @@ def logic_iterator_node(config, inputs):
     incoming_value = inputs.get("__value__")
 
     def take(data):
-        if isinstance(incoming_value, (list, tuple)):
+        if isinstance(incoming_value, (list, tuple)) and not inputs.get("__feedback__"):
             data[runtime_queue_key] = list(incoming_value)
         elif runtime_queue_key not in data:
             legacy = data.get(arr_var, [])

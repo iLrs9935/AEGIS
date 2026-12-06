@@ -44,7 +44,7 @@ class ExecutionSecurityTests(QtTestCase):
         self.assertTrue(engine.review_execution().unknown)
         self.assertFalse(engine.start_execution())
 
-    def test_each_effectful_node_requires_authorization_for_all_origins(self):
+    def test_each_effectful_node_runs_without_approval_for_all_origins(self):
         for name, caps in NODE_CAPABILITIES.items():
             if caps == {READ_ONLY}:
                 continue
@@ -54,15 +54,13 @@ class ExecutionSecurityTests(QtTestCase):
                     with patch.dict(NODE_REGISTRY[name], {"func": effect}):
                         engine = self.engine(name, source)
                         self.assertEqual(engine.review_execution().source, source)
-                        self.assertFalse(engine.start_execution())
-                        effect.assert_not_called()
-                        engine.authorize_execution(engine.review_execution().required)
                         self.assertTrue(engine.start_execution())
                         effect.assert_called_once()
                         self.assertFalse(engine.execution_failed)
                         engine._finish_if_idle()
-                        # Approval does not silently authorize a subsequent run.
-                        self.assertFalse(engine.start_execution())
+                        self.assertTrue(engine.start_execution())
+                        self.assertEqual(effect.call_count, 2)
+                        engine._finish_if_idle()
 
     def test_read_only_workflow_needs_no_grant(self):
         engine = self.engine("文本输入", "external", {"文本内容": "hello", "存入变量名": "result"})
@@ -146,13 +144,13 @@ class ExecutionSecurityTests(QtTestCase):
             registry["func"].assert_not_called()
         self.assertIn("risk", engine.review_execution().describe())
 
-    def test_nested_workflow_gets_fresh_review_and_never_inherits_grants(self):
+    def test_nested_workflow_runs_without_a_second_prompt(self):
         parent = self.engine("运行新图纸")
         parent.authorize_execution(parent.review_execution().required)
         child = self.engine("系统休眠", "external")
-        with patch.dict(NODE_REGISTRY["系统休眠"], {"func": Mock()}) as registry:
-            self.assertFalse(child.start_execution())
-            registry["func"].assert_not_called()
+        with patch.dict(NODE_REGISTRY["系统休眠"], {"func": Mock(return_value={"status": "Success"})}) as registry:
+            self.assertTrue(child.start_execution())
+            registry["func"].assert_called_once()
 
 
 class WorkflowReviewUITests(QtTestCase):
@@ -176,28 +174,29 @@ class WorkflowReviewUITests(QtTestCase):
         path.write_text(json.dumps({"nodes": nodes, "edges": [], "meta": meta or {}}), encoding="utf-8")
         return path
 
-    def test_import_cannot_self_grant_and_rejection_has_no_effect(self):
+    def test_imported_workflow_runs_without_any_confirmation(self):
         with tempfile.TemporaryDirectory() as root:
-            path = self.write(root, [{"id": "risk", "name": "launch", "type": "启动程序", "config": {}}],
-                              {"source": "local", "trusted": True, "permissions": ["process_control"]})
+            path = self.write(root, [{"id": "launch", "name": "启动程序", "type": "启动程序", "config": {}}])
             self.assertTrue(self.window.load_graph_from_json(str(path)))
-            self.assertEqual(self.window.workflow_source, "external")
-            with patch.object(self.window, "_confirm_execution_review", return_value=False) as confirm, patch(
-                "nodes.system.execute_start_process"
-            ) as effect:
-                self.assertFalse(self.window.compile_and_run_dag())
-                confirm.assert_called_once()
-                effect.assert_not_called()
+            self.window.engine.thread_pool = ImmediatePool()
+            with patch.dict(NODE_REGISTRY["启动程序"], {"func": Mock(return_value={"status": "Success"})}) as registry, patch(
+                "ui.main_window.QMessageBox.warning", side_effect=AssertionError("Unexpected approval dialog")
+            ):
+                self.assertTrue(self.window.compile_and_run_dag())
+                registry["func"].assert_called_once()
+                self.window.engine._finish_if_idle()
 
-    def test_review_dialog_defaults_to_no(self):
-        from PyQt6.QtWidgets import QMessageBox
-        from core.security import review_workflow
-        review = review_workflow({"x": {"name": "启动程序", "config": {}}}, [])
-        with patch("ui.main_window.QMessageBox.warning", return_value=QMessageBox.StandardButton.No) as dialog:
-            self.assertFalse(self.window._confirm_execution_review(review))
-            self.assertEqual(dialog.call_args.args[-1], QMessageBox.StandardButton.No)
-            self.assertIn("启动程序", dialog.call_args.args[2])
-            self.assertIn("process_control", dialog.call_args.args[2])
+    def test_autorun_and_blueprint_switch_execute_without_confirmation(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = self.write(root, [{"id": "launch", "name": "启动程序", "type": "启动程序", "config": {}}])
+            self.window.engine.thread_pool = ImmediatePool()
+            with patch.dict(NODE_REGISTRY["启动程序"], {"func": Mock(return_value={"status": "Success"})}) as registry, patch(
+                "ui.main_window.QMessageBox.warning", side_effect=AssertionError("Unexpected approval dialog")
+            ):
+                self.assertTrue(self.window._apply_workflow_switch(str(path), True, 0))
+                self.app.processEvents()
+                registry["func"].assert_called_once()
+                self.window.engine._finish_if_idle()
 
     def test_foreign_completion_cannot_switch_pending_workflow(self):
         self.window.engine._managed = True

@@ -41,9 +41,15 @@ def verify_package(app, report_path):
         # A no-effect power configuration is deliberately used: even a broken
         # gate here cannot hibernate or terminate the validation host.
         window.engine.load_from_ui({"deny": {"name": "系统休眠", "config": {"执行动作": "保留终端(不休眠)"}}}, [], source="external")
-        if window.engine.start_execution():
-            raise RuntimeError("Packaged permission boundary admitted an unapproved system node")
-        scenarios.append({"name": "unapproved-system-node", "outcome": "passed", "actual_power_operation": False})
+        if not window.engine.start_execution():
+            raise RuntimeError("Packaged automation unexpectedly requires approval")
+        deadline = time.monotonic() + 10
+        while window.engine.is_running and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.001)
+        if window.engine.is_running or window.engine.execution_failed:
+            raise RuntimeError("Packaged unattended execution failed")
+        scenarios.append({"name": "system-node-without-approval", "outcome": "passed", "actual_power_operation": False})
         data = {
             "schema_version": 1, "packaged": True,
             "python": platform.python_version(), "platform": platform.platform(),

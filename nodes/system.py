@@ -87,7 +87,7 @@ def start_program(config, inputs):
 # 节点 2：进程终结者
 # ---------------------------------------------------------
 close_schema = {
-    "__out_ports__": ["已清理"],
+    "__out_ports__": ["已清理", "清理失败"],
     "节点标签": "清理现场",
     "目标模式": ["按窗口标题(智能关闭)", "按进程名称(强制猎杀)"],
     "目标名称(如 鸣潮 或 ok-ww.exe)": "鸣潮",
@@ -106,37 +106,15 @@ def close_program(config, inputs):
         raise Exception(f"❌ [{tag}] 目标名称不能为空，请输入要关闭的标题或进程名！")
 
     try:
-        # 假设这两个底层函数你已经在顶部 import 了
         if "进程名称" in mode:
-            bus.log_emitted.emit(
-                "INFO", "系统", f"[{tag}] 💀 准备强制猎杀进程: {target}"
-            )
             kill_specific_processes([target])
         else:
-            graceful = "优雅关闭" in action
-            bus.log_emitted.emit(
-                "INFO",
-                "系统",
-                f"[{tag}] 🛑 准备处理窗口: {target} (优雅关闭: {graceful})",
-            )
-            kill_windows_by_titles([target], graceful=graceful, protect_browser=True)
+            kill_windows_by_titles([target], graceful="优雅关闭" in action, protect_browser=True)
+    except Exception as exc:
+        bus.log_emitted.emit("ERROR", "系统", f"[{tag}] 清理失败：{exc}")
+        return {"status": "Success", "active_port": "清理失败", "value": False}
 
-        bus.log_emitted.emit(
-            "SUCCESS", "系统", f"[{tag}] ✅ 目标 [{target}] 已确认清理"
-        )
-
-    except Exception as e:
-        # 就算杀进程报错了（比如权限不足、找不到进程），也不要崩溃，而是当做已经清理完毕
-        bus.log_emitted.emit(
-            "WARN", "系统", f"[{tag}] ⚠️ 清理时发生小插曲 (可能目标本就不存在): {e}"
-        )
-
-    # 稍微等一小会儿让系统缓一缓 (释放句柄等)
-    import time
-
-    time.sleep(1.0)
-
-    # [核心修复 2]：指明走向，告诉引擎稳稳地走向下一个节点
+    bus.log_emitted.emit("INFO", "系统", f"[{tag}] 已确认目标退出或原本不存在：{target}")
     return {"status": "Success", "active_port": "已清理"}
 
 
@@ -206,8 +184,13 @@ def s4_hibernate_and_exit(config, inputs):
                 return {"status": "Error"}
         success = execute_delayed_hibernate(0)
         if not success:
-            bus.log_emitted.emit("ERROR", "System", "休眠已取消或系统拒绝执行，保留终端。")
+            bus.log_emitted.emit("ERROR", "System", "休眠已取消或独立休眠进程未就绪，保留终端。详情见 logs/power-helper.log。")
             return {"status": "Error"}
+        bus.log_emitted.emit("INFO", "System", "独立休眠进程已就绪；现在退出 AEGIS，退出后执行 S4 休眠。")
+        # The handoff is committed: do not wait or allow cancellation between
+        # arming the helper and exiting. The helper waits for our process handle.
+        execute_self_destruct()
+        return {"status": "Success"}
     else:
         bus.log_emitted.emit("WARN", "System", "👋 接收到退出指令，准备退出终端...")
 
@@ -255,7 +238,8 @@ def execute_blueprint_jump(config, inputs):
         "系统",
         f"[{tag}] 🌀 触发蓝图跃迁序列！引擎将在 {delay} 秒后被强制夺舍...",
     )
-    execute_sleep(delay)
+    if not execute_sleep(delay):
+        return {"status": "Cancelled"}
 
     try:
         if inputs.get("__run_id__"):
@@ -275,7 +259,7 @@ def execute_blueprint_jump(config, inputs):
 # 节点 5：窗口强制唤醒 (Focus Overrider)
 # ---------------------------------------------------------
 activate_window_schema = {
-    "__out_ports__": ["已唤醒(继续)", "未找到目标(阻断)"],
+    "__out_ports__": ["已唤醒(继续)", "未找到目标(阻断)", "激活失败"],
     "节点标签": "强制置顶",
     "目标窗口标题": "鸣潮",
     "操作前延迟(s)": "0.5",
@@ -308,23 +292,14 @@ def activate_target_window(config, inputs):
         )
         return {"status": "Success", "active_port": "未找到目标(阻断)"}
 
-    # 2. 呼叫底层执行强制暴力置顶
     try:
-        # 因为你底层的 force_activate_window 已经自带了 log() 推送，这里只需调用即可
-        success = force_activate_window(hwnd, f"DAG_{tag}")
-
-        if success:
-            bus.log_emitted.emit(
-                "SUCCESS", "System", f"[{tag}] ✨ 夺权成功！窗口已锁定在前台。"
-            )
-        else:
-            bus.log_emitted.emit(
-                "WARN",
-                "System",
-                f"[{tag}] ⚠️ 激活指令已发送，但系统未能确认窗口是否绝对置顶。",
-            )
-    except Exception as e:
-        bus.log_emitted.emit("ERROR", "System", f"[{tag}] ❌ 强制激活时遭到抵抗: {e}")
+        activated = force_activate_window(hwnd, f"DAG_{tag}")
+    except Exception as exc:
+        bus.log_emitted.emit("ERROR", "System", f"[{tag}] 激活失败：{exc}")
+        activated = False
+    if not activated:
+        bus.log_emitted.emit("WARN", "System", f"[{tag}] 未能确认目标窗口在前台")
+        return {"status": "Success", "active_port": "激活失败", "value": False}
 
     # 给游戏引擎一点时间渲染画面，防止立刻寻图导致黑屏/灰屏
     time.sleep(delay_after)

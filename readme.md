@@ -40,6 +40,11 @@ AEGIS is a Windows desktop workflow editor for computer vision, mouse and keyboa
 - English and Simplified Chinese interface controls, node menus, configuration labels, choices, and port labels.
 - Optional local model inference, browser scraping, and reliable Bark notifications with a local outbox.
 
+## What changed in v3.0.2
+
+- Frosted translucent panels, soft blue-violet lighting, and rounded controls.
+- Updated node contracts and signal routing, including typed inputs and feedback connections.
+
 ## What changed in v3.0.1
 
 - Run-isolated, thread-safe context and scoped execution signals.
@@ -51,7 +56,7 @@ The Chinese [manual validation record](docs/MANUAL_VALIDATION.md) records user-c
 
 ## Download
 
-**[Download AEGIS v3.0.1 for Windows x64](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/AEGIS-v3.0.1-windows-x64.zip)** — portable ZIP, no separate Python installation required.
+**[Download AEGIS v3.0.2 for Windows x64](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/AEGIS-v3.0.2-windows-x64.zip)** — portable ZIP, no separate Python installation required.
 
 1. Extract the entire ZIP into a writable folder.
 2. Run **AEGIS Command Terminal.exe**, keeping `_internal` beside it.
@@ -59,9 +64,9 @@ The Chinese [manual validation record](docs/MANUAL_VALIDATION.md) records user-c
 
 | File | Use |
 | --- | --- |
-| [Windows x64 portable ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/AEGIS-v3.0.1-windows-x64.zip) | Run the application |
-| [Audited source ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/AEGIS-v3.0.1-source.zip) | Read or build the release source, with a file manifest |
-| [SHA256SUMS.txt](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/SHA256SUMS.txt) | Verify the downloaded archives |
+| [Windows x64 portable ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/AEGIS-v3.0.2-windows-x64.zip) | Run the application |
+| [Audited source ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/AEGIS-v3.0.2-source.zip) | Read or build the release source, with a file manifest |
+| [SHA256SUMS.txt](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/SHA256SUMS.txt) | Verify the downloaded archives |
 
 The standard portable edition includes the editor, vision/keyboard/mouse features and OK-WW nodes. Optional llama-cpp-python, model weights, CUDA libraries and DXCAM are not bundled; use a source/custom build for those backends. OK-WW itself is installed separately. The Windows executable is unsigned. See the [portable guide](docs/PORTABLE.md) for private configuration and bundled dependency licenses.
 
@@ -203,14 +208,14 @@ The capture uses isolated preferences and public examples; it does not run the w
 
 ```powershell
 python -m pip install -r requirements-build.txt
-python scripts/build_portable.py --version 3.0.1 --output release/my-v3.0.1-build
+python scripts/build_portable.py --version 3.0.2 --output release/my-v3.0.2-build
 ```
 
 The portable builder copies an audited public-only snapshot into a fresh directory, builds the Windows executable, includes dependency licenses and examples, and emits Windows/source ZIPs with SHA256 checksums. It requires a clean standard build environment and preserves existing output directories.
 
 For a custom PyInstaller directory, use `python pyinstaller.py` after installing the necessary optional dependencies. The reviewed spec only includes public workflows and approved image templates. Optional native inference DLLs require `AEGIS_BUNDLE_LLAMA=1` and locally supplied dependencies under `dlls/`.
 
-AEGIS performs real keyboard, mouse, process, file, network and power actions. Every run containing these effects requires an explicit review, including local, imported and AI workflows; direct engine calls default to denial. Grants apply to one exact run, never to a nested workflow. `--safe-power` now enforces read-only workflow capabilities, also blocking indirect power paths through process launch or keyboard input. It is not an OS sandbox: trusted Python extensions and application-owned initialization/logging remain outside this boundary.
+Workflows run directly without an interactive approval, including imported/AI workflows, --autorun and nested workflows. --safe-power remains an explicit read-only mode; invalid nodes/edges and runtime configuration changes are still rejected.
 
 Click nodes require an explicit coordinate mode. Imported legacy click nodes migrate to specified coordinates with a warning; missing coordinates fail. Choose current cursor position explicitly when intended. Run contexts are isolated and thread-safe; nested mutable data must use atomic updates rather than mutate a returned snapshot. See [engineering remediation and limits](docs/ENGINEERING_REMEDIATION.md) and [test evidence conventions](docs/TESTING.md).
 

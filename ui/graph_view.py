@@ -5,7 +5,7 @@ import os
 import sys
 import uuid
 
-from PyQt6.QtCore import QRectF, Qt, QTimer
+from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QKeySequence,
@@ -25,13 +25,17 @@ from PyQt6.QtWidgets import (
 )
 
 from core.event_bus import bus
+from core.workflow import feedback_edge_indices, restored_config, vision_router_config
 from nodes import NODE_REGISTRY
 
 from .graph_items import EdgeItem, GroupItem, NodeItem, PortItem
+from .material import grain_brush, paint_atmosphere
 from .theme import Theme
 
 
 class AEGISScene(QGraphicsScene):
+    wiring_changed = pyqtSignal()
+
     def __init__(self, edge_style="curve"):
         super().__init__()
         self.setBackgroundBrush(Theme.SCENE_BG)
@@ -175,6 +179,7 @@ class AEGISScene(QGraphicsScene):
 
                 # 【核心改造 2】：不再 pop 删除旧线，直接追加新线！
                 self.connections.append((in_port, out_port, self.draft_edge))
+                self.refresh_feedback()
 
                 in_port.set_connected(True)
                 out_port.set_connected(True)
@@ -202,6 +207,29 @@ class AEGISScene(QGraphicsScene):
             return
         super().mouseReleaseEvent(event)
 
+    def execution_edges(self):
+        return [
+            (out.parentItem().id, out.name, inp.parentItem().id, inp.name, edge.is_feedback)
+            for inp, out, edge in self.connections
+        ]
+
+    def refresh_feedback(self):
+        feedback = feedback_edge_indices(self.execution_edges())
+        for index, (_, _, edge) in enumerate(self.connections):
+            edge.is_feedback = index in feedback
+            edge.setToolTip(tr("回路线：从目标节点开始下一轮") if edge.is_feedback else "")
+            edge.update()
+        self.wiring_changed.emit()
+
+    @staticmethod
+    def serialize_edge(connection):
+        inp, out, edge = connection
+        data = {"src_id": out.parentItem().id, "src_port": out.name,
+                "tgt_id": inp.parentItem().id, "tgt_port": inp.name}
+        if edge.is_feedback:
+            data["is_feedback"] = True
+        return data
+
     def delete_edge(self, edge: EdgeItem):
         """外科手术：只切断一根线，并动态恢复引脚状态"""
         conn_to_remove = None
@@ -214,6 +242,7 @@ class AEGISScene(QGraphicsScene):
         if conn_to_remove:
             in_port, out_port, _ = conn_to_remove
             self.connections.remove(conn_to_remove)
+            self.refresh_feedback()
             self.removeItem(edge)
 
             # 【完美细节】：检查这两个引脚上是不是还有其他的线？
@@ -233,7 +262,7 @@ class AEGISScene(QGraphicsScene):
                 edge_item.update_path(out_port.scenePos(), in_port.scenePos())
 
     def delete_node(self, node):
-        ports_to_check = [node.in_port] + getattr(node, "out_ports", [])
+        ports_to_check = [*node.in_ports.values(), *node.out_ports]
         edges_to_remove = []
 
         for conn in self.connections:
@@ -260,6 +289,7 @@ class AEGISScene(QGraphicsScene):
                 item.contained_nodes.remove(node)
 
         self.removeItem(node)
+        self.refresh_feedback()
 
     def delete_group(self, group):
         """删除逻辑组但保留成员节点；折叠组中的节点必须先恢复可见。"""
@@ -360,11 +390,11 @@ class AEGISView(QGraphicsView):
             "is_collapsed": getattr(group, "is_collapsed", False),
             "is_locked": getattr(group, "is_locked", False),
             "color": group.get_group_color(),
-            "member_ids": [
+            "member_ids": sorted(
                 node.id
                 for node in getattr(group, "contained_nodes", [])
                 if isinstance(node, NodeItem) and node.scene() is group.scene()
-            ],
+            ),
         }
 
     def _serialize_scene(self):
@@ -385,23 +415,7 @@ class AEGISView(QGraphicsView):
             ),
             key=lambda item: item["id"],
         )
-        edges = sorted(
-            (
-                {
-                    "src_id": out_port.parentItem().id,
-                    "src_port": out_port.name,
-                    "tgt_id": in_port.parentItem().id,
-                    "tgt_port": in_port.name,
-                }
-                for in_port, out_port, _ in scene.connections
-            ),
-            key=lambda item: (
-                item["src_id"],
-                item["src_port"],
-                item["tgt_id"],
-                item["tgt_port"],
-            ),
-        )
+        edges = [scene.serialize_edge(conn) for conn in scene.connections]
         return {"nodes": nodes, "groups": groups, "edges": edges}
 
     def _create_group_from_data(self, data, position_offset=None, new_id=None):
@@ -467,7 +481,7 @@ class AEGISView(QGraphicsView):
         group.title_label.setText("▶ " + group.name)
 
     def _create_node_from_data(self, data, position_offset=None, new_id=None):
-        node_type = data.get("type", data["name"])
+        node_type = data.get("type") or data["name"]
         meta = NODE_REGISTRY.get(node_type)
         if not meta:
             bus.log_emitted.emit(
@@ -490,7 +504,7 @@ class AEGISView(QGraphicsView):
         # Both legacy compact cards and the old resizable standard cards now
         # migrate to the single fixed-size standard presentation.
         node.set_display_mode("icon" if display_mode == "icon" else "standard")
-        node.set_config(data.get("config", {}))
+        node.set_config(restored_config(node_type, data.get("config", {})))
         node.set_signal_config(data.get("signal_config", {}))
 
         if data.get("is_disabled"):
@@ -510,7 +524,7 @@ class AEGISView(QGraphicsView):
             (port for port in src_node.out_ports if port.name == data["src_port"]),
             None,
         )
-        tgt_port = tgt_node.in_port
+        tgt_port = tgt_node.in_ports.get(data["tgt_port"])
         if not src_port or not tgt_port:
             return None
 
@@ -521,6 +535,7 @@ class AEGISView(QGraphicsView):
         )
         edge.set_endpoint_colors(src_node.category_color, tgt_node.category_color)
         self.scene().addItem(edge)
+        edge.is_feedback = data.get("is_feedback", False)
         self.scene().connections.append((tgt_port, src_port, edge))
         src_port.set_connected(True)
         tgt_port.set_connected(True)
@@ -548,6 +563,7 @@ class AEGISView(QGraphicsView):
             for edge_data in data.get("edges", []):
                 self._create_edge_from_data(edge_data, node_map)
 
+            scene.refresh_feedback()
             scene.clearSelection()
             scene.update()
         finally:
@@ -722,6 +738,10 @@ class AEGISView(QGraphicsView):
             icon_mode_action = size_menu.addAction("纯图标")
             standard_mode_action = size_menu.addAction("标准卡片")
 
+        router_action = None
+        if isinstance(item, NodeItem) and item.node_type == "视觉寻图":
+            router_action = menu.addAction("添加找到／未找到分支")
+
         group_selection_action = None
         if item_type == "节点":
             selected_node_count = sum(
@@ -757,6 +777,9 @@ class AEGISView(QGraphicsView):
                     arrow = "▶ " if item.is_collapsed else "▼ "
                     item.title_label.setText(arrow + item.name)
                 item.update()
+
+        elif router_action and res == router_action:
+            self.add_vision_router(item)
 
         elif icon_mode_action and res == icon_mode_action:
             item.set_display_mode("icon")
@@ -853,6 +876,28 @@ class AEGISView(QGraphicsView):
         node.setPos(scene_pos)
         node.signals.moved.connect(self.scene().update_connections)
         self.scene().addItem(node)
+        self.scene().clearSelection()
+        node.setSelected(True)
+        return node
+
+    def add_vision_router(self, vision):
+        """Insert a configured two-way router next to an image search."""
+        self._capture_history_now()
+        router = self._create_node_from_data({
+            "id": str(uuid.uuid4()), "type": "信号分流器", "name": "寻图结果分流",
+            "x": vision.x() + vision.width + 80, "y": vision.y(),
+            "config": vision_router_config(),
+            "signal_config": {"input": {"type": "object", "required": True}},
+        })
+        self._create_edge_from_data(
+            {"src_id": vision.id, "src_port": "OUT", "tgt_id": router.id, "tgt_port": "IN"},
+            {vision.id: vision, router.id: router},
+        )
+        self.scene().refresh_feedback()
+        self.scene().clearSelection()
+        router.setSelected(True)
+        self._capture_history_now()
+        return router
 
     def copy_selection(self):
         """复制选中的节点/逻辑组，以及选中节点之间的内部连线。"""
@@ -908,18 +953,10 @@ class AEGISView(QGraphicsView):
 
         selected_node_ids = set(selected_nodes)
         edges = []
-        for in_port, out_port, _ in self.scene().connections:
-            src_id = out_port.parentItem().id
-            tgt_id = in_port.parentItem().id
-            if src_id in selected_node_ids and tgt_id in selected_node_ids:
-                edges.append(
-                    {
-                        "src_id": src_id,
-                        "src_port": out_port.name,
-                        "tgt_id": tgt_id,
-                        "tgt_port": in_port.name,
-                    }
-                )
+        for conn in self.scene().connections:
+            inp, out, _ = conn
+            if out.parentItem().id in selected_node_ids and inp.parentItem().id in selected_node_ids:
+                edges.append(self.scene().serialize_edge(conn))
 
         self._clipboard = {"nodes": nodes, "groups": groups, "edges": edges}
         self._paste_count = 0
@@ -978,6 +1015,7 @@ class AEGISView(QGraphicsView):
         for edge_data in self._clipboard.get("edges", []):
             self._create_edge_from_data(edge_data, node_map)
 
+        self.scene().refresh_feedback()
         self._paste_count += 1
         self._history_timer.stop()
         self._capture_history_now()
@@ -1076,13 +1114,13 @@ class AEGISView(QGraphicsView):
         # 获取当前窗口的真实物理尺寸
         target_rect = QRectF(self.viewport().rect())
 
-        # 1. 先铺满当前主题的底色
-        painter.fillRect(target_rect, Theme.SCENE_BG)
+        paint_atmosphere(painter, target_rect, Theme.SCENE_BG, 58)
 
         # 2. 绘制自定义背景图
         scene = self.scene()
         if (
-            hasattr(scene, "bg_pixmap")
+            not target_rect.isEmpty()
+            and hasattr(scene, "bg_pixmap")
             and scene.bg_pixmap
             and not scene.bg_pixmap.isNull()
         ):
@@ -1108,6 +1146,8 @@ class AEGISView(QGraphicsView):
             # 极速渲染：利用 Qt 原生底层直接映射裁切区域，拒绝使用 .scaled() 导致的拖拽卡顿！
             painter.drawPixmap(target_rect, scene.bg_pixmap, source_crop)
 
+        painter.setOpacity(0.5)
+        painter.fillRect(target_rect, grain_brush())
         painter.restore()
 
         # 3. 呼叫 Scene 绘制原有的网格线（因为 restore 了，画笔又回到了跟随拖拽的无限物理世界）

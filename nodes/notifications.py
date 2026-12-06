@@ -14,6 +14,7 @@ except ImportError:
 # Bark 通知下发
 # ---------------------------------------------------------
 bark_schema = {
+    "__out_ports__": ["OUT", "未配置", "发送失败"],
     "Bark推送地址": "",
     "通知标题": "AEGIS 任务指令",
     "通知内容": "自动化流程已执行完毕！",
@@ -27,7 +28,7 @@ def bark_notification(config, inputs):
         bus.log_emitted.emit(
             "ERROR", "通知", "❌ 底层网络模块(func_network)丢失，请检查打包配置！"
         )
-        return {"status": "Error"}
+        return {"status": "Success", "active_port": "发送失败", "value": False}
 
     url = _bark_url(config)
     title = config.get("通知标题", "AEGIS")
@@ -35,18 +36,22 @@ def bark_notification(config, inputs):
 
     if not url or "YOUR_KEY" in url:
         bus.log_emitted.emit("WARN", "通知", "⚠️ Bark 地址未配置或为默认值，跳过推送。")
-        return {"status": "Success"}
+        return {"status": "Success", "active_port": "未配置", "value": False}
 
     bus.log_emitted.emit("INFO", "通知", f"📱 正在呼叫远端设备: {title}")
 
-    success = execute_bark_push(url, title, content)
+    try:
+        success = execute_bark_push(url, title, content)
+    except OSError as exc:
+        bus.log_emitted.emit("ERROR", "通知", str(exc))
+        success = False
 
     if success:
         bus.log_emitted.emit("SUCCESS", "通知", "✅ Bark 推送已成功送达终端！")
     else:
         bus.log_emitted.emit("ERROR", "通知", "❌ Bark 推送失败，请检查网络或配置。")
 
-    return {"status": "Success"}
+    return {"status": "Success", "active_port": "OUT" if success else "发送失败", "value": bool(success)}
 
 
 reliable_bark_schema = {
@@ -95,7 +100,8 @@ def reliable_bark_notification(config, inputs):
             "ERROR", "通知", "可靠 Bark 模块缺失，通知无法发送或入队"
         )
         value = inputs.get("__value__")
-        return {"status": "Success", "value": value or {}}
+        fields = value if isinstance(value, dict) else {}
+        return {"status": "Success", "value": {**fields, "notification": "failed"}}
 
     value = inputs.get("__value__")
     if not isinstance(value, dict):

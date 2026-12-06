@@ -42,18 +42,23 @@ AEGIS 是一个面向 Windows 的节点式自动化编排器。你可以把视�
 - 41 种内置节点，覆盖动作、AI、逻辑、记忆、网络、通知、系统、文本、时间、触发和视觉。
 - JSON 工作流：图纸默认保存在 `workflows/`，也可以由 AI 直接生成。
 
+## v3.0.2 更新
+
+- 半透明磨砂面板、蓝紫柔光和圆角控件。
+- 更新节点契约与信号连线，包含类型化输入和反馈连线。
+
 ## v3.0.1 更新
 
 - 执行上下文按运行隔离，补齐线程安全和运行实例信号隔离。
 - 点击节点必须明确坐标模式，缺少坐标不会隐式原地点击。
-- 引擎与 Worker 统一检查每次运行授权；`--safe-power` 改为工作流只读权限策略。
+- 工作流直接执行，不弹人工审批；--safe-power 为可选的工作流只读模式。
 - 新增面向 LLM 的 [中文](docs/LLM_WORKFLOW_QUICKSTART.md) / [English](docs/LLM_WORKFLOW_QUICKSTART.en.md) 快速构筑文档及完整 JSON 示例。
 
 [人工实测记录](docs/MANUAL_VALIDATION.md)单独记录用户确认通过的真实键鼠、Bark、OK-WW/游戏和休眠操作。详细整改和实验记录正文保留中文，人工验证与自动化证据分别统计。
 
 ## 下载免安装版
 
-**[下载 AEGIS v3.0.1 Windows x64 免安装包](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/AEGIS-v3.0.1-windows-x64.zip)**，无需单独安装 Python。
+**[下载 AEGIS v3.0.2 Windows x64 免安装包](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/AEGIS-v3.0.2-windows-x64.zip)**，无需单独安装 Python。
 
 1. 将整个 ZIP 解压到可写目录。
 2. 运行 **AEGIS Command Terminal.exe**，让 `_internal` 与 EXE 保持在同一目录。
@@ -61,9 +66,9 @@ AEGIS 是一个面向 Windows 的节点式自动化编排器。你可以把视�
 
 | 文件 | 用途 |
 | --- | --- |
-| [Windows x64 免安装 ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/AEGIS-v3.0.1-windows-x64.zip) | 直接运行软件 |
-| [已审阅源码 ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/AEGIS-v3.0.1-source.zip) | 查看或构建本次发布源码，附文件校验清单 |
-| [SHA256SUMS.txt](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.1/SHA256SUMS.txt) | 核验下载文件 |
+| [Windows x64 免安装 ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/AEGIS-v3.0.2-windows-x64.zip) | 直接运行软件 |
+| [已审阅源码 ZIP](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/AEGIS-v3.0.2-source.zip) | 查看或构建本次发布源码，附文件校验清单 |
+| [SHA256SUMS.txt](https://github.com/iLrs9935/AEGIS/releases/download/v3.0.2/SHA256SUMS.txt) | 核验下载文件 |
 
 基础免安装版包含编辑器、视觉/键鼠功能和 OK-WW 节点，不附带可选的 llama-cpp-python、模型、CUDA 库或 DXCAM；需要这些后端时可使用源码或自定义构建。OK-WW 本体需要单独安装。EXE 未做代码签名，私人配置和附带依赖的许可证说明见[免安装版指南](docs/PORTABLE.md)。
 
@@ -258,7 +263,7 @@ python scripts/capture_ui.py --gallery --background "你的背景图路径.png" 
 
 - `type` 必须是已注册节点类型；`name` 可以改成更易读的显示名称。
 - `display_mode` 只能是 `standard` 或 `icon`，对应尺寸分别为 `190×84` 和 `76×76`。
-- 边的 `src_port` 必须是来源节点真实存在的输出端口，`tgt_port` 目前固定为 `IN`。
+- 边的 `src_port` 使用来源节点的真实出口。`tgt_port` 通常为 `IN`，多文本合并也接受 `A` 和 `B`。画布上的虚线表示回路，保存时写入 `"is_feedback": true`。
 - 逻辑组的 `member_ids` 必须引用真实节点 ID；`color` 使用 `#RRGGBB`。
 - 主题可选：`Command Terminal`、`夜之城`、`AEGIS Classic`、`波普撞色`、`Abyssal`。
 - 连线可选：`curve`、`orthogonal`、`circuit`。
@@ -357,7 +362,7 @@ python scripts/export_github.py --output release/AEGIS-github-source.zip
 
 ```powershell
 python -m pip install -r requirements-build.txt
-python scripts/build_portable.py --version 3.0.1 --output release/my-v3.0.1-build
+python scripts/build_portable.py --version 3.0.2 --output release/my-v3.0.2-build
 ```
 
 免安装包构建脚本先审阅白名单源码，再复制到全新目录构建，附带依赖许可证和公开示例，输出 Windows/源码 ZIP 及 SHA256 校验文件。它使用干净的标准构建环境，并保留已有构建目录。
@@ -382,7 +387,7 @@ AEGIS 的开发受到 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 和 [n8n](
 
 ## 执行安全与上下文
 
-本地新建、外部导入和 AI 图纸均默认未授权。执行前集中列出高风险节点、影响和所需权限，默认拒绝；授权仅绑定当前内容与本次运行。直接调用引擎也检查权限，跳转图纸重新审查。`--autorun` 不等于授权高风险操作。
+正常运行不弹人工审批：本地、导入和 AI 图纸、--autorun 及图纸跳转均直接执行。--safe-power 仍为主动选择的只读模式；未知节点、无效连线和执行中配置变化仍被拦截。
 
 `--safe-power` 现定义为工作流只读模式：拒绝键鼠/桌面、文件修改、进程、系统、外部服务和图纸跳转，避免通过启动命令或键盘绕过电源限制。它不隔离 Python 插件或操作系统，也不禁止应用自身初始化数据库和日志。
 

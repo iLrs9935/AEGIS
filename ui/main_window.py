@@ -26,17 +26,17 @@ from PyQt6.QtWidgets import (
     QTextEdit,
     QToolButton,
     QVBoxLayout,
-    QWidget,
 )
 
 from core.engine import DAGEngine
 from core.security import PermissionDenied
-from core.workflow import migrate_click_modes, validate_document
+from core.workflow import vision_router_config, migrate_click_modes, validate_document
 from core.event_bus import bus
 from nodes import NODE_REGISTRY
 
 from .graph_items import EdgeItem, GroupItem, NodeItem
 from .graph_view import AEGISScene, AEGISView
+from .material import FrostedPanel
 from .node_inspector import NodeInspector
 from .theme import Theme
 
@@ -58,9 +58,8 @@ class MainWindow(QMainWindow):
 
     def __init__(self, init_file=None, autorun=False):
         super().__init__()
-        self.setWindowTitle(tr("AEGIS 3.0.1 - 战术指挥终端"))
+        self.setWindowTitle(tr("AEGIS 3.0.2 - 战术指挥终端"))
         self.resize(1400, 900)
-        self.setStyleSheet(f"background-color: {Theme.BG_COLOR.name()};")
 
         self.engine = DAGEngine()
         self.current_workflow_path = None
@@ -115,35 +114,37 @@ class MainWindow(QMainWindow):
                 )
 
     def init_ui(self):
-        main_widget = QWidget()
+        main_widget = FrostedPanel(backdrop=True)
         self.setCentralWidget(main_widget)
         layout = QVBoxLayout(main_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(9)
 
         # ================= 顶部控制台 (极简版) =================
-        toolbar = QWidget()
+        toolbar = FrostedPanel(radius=22)
         self.toolbar = toolbar  # 存为实例变量，方便后续刷新样式
-        toolbar.setFixedHeight(50)
+        toolbar.setFixedHeight(56)
         tb_layout = QHBoxLayout(toolbar)
-        tb_layout.setContentsMargins(10, 0, 15, 0)
+        tb_layout.setContentsMargins(10, 0, 10, 0)
+        tb_layout.setSpacing(7)
 
-        self.btn_toggle_side = QPushButton("◀")
-        self.btn_toggle_side.setFixedSize(30, 30)
+        self.btn_toggle_side = QPushButton("‹")
+        self.btn_toggle_side.setToolTip("工作流")
+        self.btn_toggle_side.setFixedSize(34, 34)
         self.btn_toggle_side.clicked.connect(self.toggle_sidebar)
 
-        btn_run = QPushButton("▶ 运行")
+        btn_run = QPushButton("运行")
         self.btn_run = btn_run
         btn_run.clicked.connect(self.compile_and_run_dag)
 
-        btn_stop = QPushButton("⏹ 停止")
+        btn_stop = QPushButton("停止")
         self.btn_stop = btn_stop
         btn_stop.clicked.connect(self.stop_dag)
 
         self.settings_button = QToolButton()
-        self.settings_button.setText("⚙")
+        self.settings_button.setText(tr("设置"))
         self.settings_button.setToolTip(tr("画布设置"))
-        self.settings_button.setFixedSize(34, 34)
+        self.settings_button.setFixedSize(68, 34)
         self.settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         self.settings_menu = QMenu(self.settings_button)
@@ -191,14 +192,17 @@ class MainWindow(QMainWindow):
         self.settings_button.setMenu(self.settings_menu)
         self._refresh_settings_checks()
 
+        self.wordmark = QLabel("AEGIS")
         tb_layout.addWidget(self.btn_toggle_side)
-        tb_layout.addSpacing(10)
+        tb_layout.addWidget(self.wordmark)
+        tb_layout.addStretch()
         tb_layout.addWidget(btn_run)
         tb_layout.addWidget(btn_stop)
         tb_layout.addStretch()
         self.language_button = QToolButton()
         self.language_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.language_button.setText("EN" if language() == "en" else "中文")
+        self.language_button.setFixedSize(44, 34)
         self.language_button.setToolTip("Language / 语言")
         self.language_menu = QMenu(self.language_button)
         for code, label in (("en", "English"), ("zh", "简体中文")):
@@ -213,14 +217,14 @@ class MainWindow(QMainWindow):
 
         # ================= 核心工作区 =================
         self.main_h_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.main_h_splitter.setHandleWidth(2)
+        self.main_h_splitter.setHandleWidth(8)
 
-        self.sidebar_widget = QWidget()
+        self.sidebar_widget = FrostedPanel()
         sidebar_layout = QVBoxLayout(self.sidebar_widget)
-        sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_layout.setSpacing(0)
+        sidebar_layout.setContentsMargins(7, 7, 7, 8)
+        sidebar_layout.setSpacing(4)
 
-        self.sidebar_header = QLabel(" 📁 工作流")
+        self.sidebar_header = QLabel("工作流")
         sidebar_layout.addWidget(self.sidebar_header)
 
         self.workflow_list = QListWidget()
@@ -239,14 +243,21 @@ class MainWindow(QMainWindow):
         self.main_h_splitter.addWidget(self.sidebar_widget)
 
         self.right_v_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.right_v_splitter.setHandleWidth(2)
+        self.right_v_splitter.setHandleWidth(8)
         self.scene = AEGISScene(edge_style=self.edge_style)
         self.view = AEGISView(self.scene)
         self.right_v_splitter.addWidget(self.view)
 
         self.console = QTextEdit()
         self.console.setReadOnly(True)
-        self.right_v_splitter.addWidget(self.console)
+        self.log_panel = FrostedPanel()
+        log_layout = QVBoxLayout(self.log_panel)
+        log_layout.setContentsMargins(8, 4, 8, 8)
+        log_layout.setSpacing(2)
+        self.log_header = QLabel("运行日志")
+        log_layout.addWidget(self.log_header)
+        log_layout.addWidget(self.console)
+        self.right_v_splitter.addWidget(self.log_panel)
 
         self.right_v_splitter.setSizes([700, 200])
         self.main_h_splitter.addWidget(self.right_v_splitter)
@@ -259,6 +270,7 @@ class MainWindow(QMainWindow):
         self.inspector.hide()
         self.main_h_splitter.setSizes([200, 1200, 0])
         self.scene.selectionChanged.connect(self._on_scene_selection_changed)
+        self.scene.wiring_changed.connect(self.inspector.refresh_wiring)
         layout.addWidget(self.main_h_splitter)
         self.refresh_workflow_list()
         self._setup_shortcuts()
@@ -267,7 +279,8 @@ class MainWindow(QMainWindow):
     def set_ui_language(self, chosen, persist=True):
         """Switch presentation in place, preserving the graph and undo history."""
         set_language(chosen, persist=persist)
-        self.setWindowTitle(tr("AEGIS 3.0.1 - 战术指挥终端"))
+        self.setWindowTitle(tr("AEGIS 3.0.2 - 战术指挥终端"))
+        self.settings_button.setText(tr("设置"))
         self.settings_button.setToolTip(tr("画布设置"))
         self.language_button.setText("EN" if chosen == "en" else "中文")
         for action, code in zip(self.language_menu.actions(), ("en", "zh")):
@@ -276,99 +289,120 @@ class MainWindow(QMainWindow):
         if node:
             self.inspector._displayed_node_name = tr(node.name)
             self.inspector.title.setText(self.inspector._displayed_node_name)
+            self.inspector.refresh_wiring()
         else:
             self.inspector.title.setText(tr("未选择节点"))
         for item in self.scene.items():
             if isinstance(item, NodeItem):
                 item._refresh_port_hover_labels()
-                for port in item.out_ports:
-                    port.setToolTip(tr(port.name))
+        self.scene.refresh_feedback()
         self.scene.update()
         self.view.viewport().update()
 
     def apply_theme_styles(self):
-        """核心：统一将 Theme 中的颜色应用到外层 QWidget 控件的 QSS 中"""
-
-        # 1. 主窗口与工具栏背景 (把写死的边框颜色换成 INPUT_BORDER)
+        text = Theme.NODE_TEXT.name()
+        muted = Theme.NODE_TEXT_DIM.name()
+        rim = Theme.INPUT_BORDER
+        highlight = Theme.PORT_BG_HOVER.name()
+        surface = Theme.glass_surface(Theme.SURFACE_ALT)
         self.setStyleSheet(f"""
             QMainWindow, QDialog, QMessageBox {{
-                background-color: {Theme.BG_COLOR.name()};
-                color: {Theme.NODE_TEXT.name()};
+                background: {Theme.BG_COLOR.name()};
+                color: {text};
             }}
-            QWidget, QLabel, QCheckBox, QRadioButton {{ color: {Theme.NODE_TEXT.name()}; }}
+            QLabel, QCheckBox, QRadioButton {{ color: {text}; }}
             QToolTip {{
-                background-color: {Theme.TOOLTIP_BG.name()};
+                background: {Theme.TOOLTIP_BG.name()};
                 color: {Theme.TOOLTIP_TEXT.name()};
                 border: 1px solid {Theme.MENU_BORDER.name()};
                 padding: 5px 7px;
             }}
+            QSplitter::handle {{ background: transparent; }}
+            QSplitter::handle:horizontal {{ margin: 10px 3px; }}
+            QSplitter::handle:vertical {{ margin: 3px 10px; }}
+            QSplitter::handle:hover {{ background: {highlight}; border-radius: 1px; }}
         """)
-        self.toolbar.setStyleSheet(
-            f"background-color: {Theme.NODE_BG.name()}; border-bottom: 1px solid {Theme.INPUT_BORDER};"
+        self.wordmark.setStyleSheet(
+            f"color: {text}; font-size: 16px; font-weight: 800; letter-spacing: 3px; padding-left: 5px;"
         )
+        for button, icon_size in (
+            (self.btn_toggle_side, 20),
+            (self.language_button, 12),
+            (self.settings_button, 12),
+        ):
+            button.setStyleSheet(f"""
+                QPushButton, QToolButton {{
+                    background: {Theme.glass_surface(Theme.NODE_BG)};
+                    color: {text};
+                    border: 1px solid {rim};
+                    border-radius: 16px;
+                    font-size: {icon_size}px;
+                    font-weight: 600;
+                }}
+                QPushButton:hover, QToolButton:hover,
+                QPushButton:focus, QToolButton:focus {{ border-color: {highlight}; }}
+                QPushButton:pressed, QToolButton:pressed {{ background: {Theme.INPUT_BG}; }}
+                QToolButton::menu-indicator {{ image: none; }}
+            """)
 
-        # 2. 按钮样式
-        # (侧边栏收起按钮的 hover 颜色也动态跟着主题的 hover 色走)
-        self.btn_toggle_side.setStyleSheet(f"""
-            QPushButton {{ background-color: transparent; color: {Theme.NODE_TEXT_DIM.name()}; font-size: 16px; border: none; }}
-            QPushButton:hover {{ color: {Theme.NODE_TEXT.name()}; background-color: {Theme.PORT_BG_HOVER.name()}; border-radius: 4px; }}
-        """)
-        self.btn_run.setStyleSheet(
-            f"background-color: {Theme.RUN_BG.name()}; color: {Theme.text_on_color(Theme.RUN_BG).name()}; font-weight: bold; border: none; border-radius: 6px; padding: 8px 15px;"
-        )
-        self.btn_stop.setStyleSheet(
-            f"background-color: {Theme.STOP_BG.name()}; color: {Theme.text_on_color(Theme.STOP_BG).name()}; font-weight: bold; border: none; border-radius: 6px; padding: 8px 15px;"
-        )
+        for button, color, filled in (
+            (self.btn_run, Theme.RUN_BG, True),
+            (self.btn_stop, Theme.STOP_BG, False),
+        ):
+            background = Theme.glass_surface(color if filled else Theme.NODE_BG)
+            foreground = Theme.text_on_color(color).name() if filled else text
+            border = color.lighter(112).name() if filled else rim
+            focus = foreground if filled else color.name()
+            button.setStyleSheet(f"""
+                QPushButton {{
+                    background: {background};
+                    color: {foreground};
+                    border: 1px solid {border};
+                    border-radius: 16px;
+                    padding: 0 15px;
+                    min-width: 58px;
+                    min-height: 32px;
+                    font-weight: 700;
+                }}
+                QPushButton:hover, QPushButton:focus {{ border-color: {focus}; }}
+                QPushButton:pressed {{ background: {color.name()}; color: {Theme.text_on_color(color).name()}; }}
+            """)
 
-        # 3. 侧边栏列表 (彻底干掉写死的 #333 边框线)
-        self.sidebar_widget.setStyleSheet(
-            f"background-color: {Theme.SCENE_BG.name()}; border-right: 1px solid {Theme.INPUT_BORDER};"
-        )
-        self.sidebar_header.setStyleSheet(
-            f"color: {Theme.NODE_TEXT.name()}; font-weight: 700; padding: 10px; background-color: {Theme.SURFACE_ALT.name()}; border: none;"
-        )
+        for heading in (self.sidebar_header, self.log_header):
+            heading.setStyleSheet(
+                f"color: {muted}; font-weight: 700; font-size: 12px; padding: 6px 7px;"
+            )
         self.workflow_list.setStyleSheet(f"""
-            QListWidget {{ background-color: {Theme.SCENE_BG.name()}; color: {Theme.NODE_TEXT_DIM.name()}; border: none; font-size: 13px; outline: none; }}
-            QListWidget::item {{ padding: 8px; border-bottom: 1px solid {Theme.INPUT_BORDER}; }}
-            QListWidget::item:hover {{ background-color: {Theme.NODE_BG.name()}; }}
-            QListWidget::item:selected {{ background-color: {Theme.UI_HIGHLIGHT}; color: {Theme.UI_HIGHLIGHT_TEXT}; }}
-        """)
-
-        self.settings_button.setStyleSheet(f"""
-            QToolButton {{
-                background: transparent;
-                color: {Theme.NODE_TEXT.name()};
-                border: 1px solid {Theme.INPUT_BORDER};
-                border-radius: 8px;
-                font-size: 18px;
+            QListWidget {{
+                background: transparent; color: {text}; border: none;
+                font-size: 13px; outline: none;
             }}
-            QToolButton:hover, QToolButton::menu-button:hover {{
-                background: {Theme.INPUT_BG};
-                border-color: {Theme.PORT_BG_HOVER.name()};
+            QListWidget::item {{
+                padding: 7px 8px; margin-bottom: 2px;
+                border: 1px solid transparent; border-radius: 7px;
             }}
-            QToolButton::menu-indicator {{ image: none; }}
+            QListWidget::item:hover {{ background: {Theme.glass_surface(Theme.NODE_BG)}; }}
+            QListWidget::item:selected {{
+                background: {Theme.UI_HIGHLIGHT}; color: {Theme.UI_HIGHLIGHT_TEXT};
+                border-color: {highlight};
+            }}
         """)
-        self.settings_menu.setStyleSheet(Theme.menu_stylesheet())
+        for menu in (self.settings_menu, self.language_menu):
+            menu.setStyleSheet(Theme.menu_stylesheet())
 
-        splitter_style = f"""
-            QSplitter {{ border: none; background: {Theme.BG_COLOR.name()}; }}
-            QSplitter::handle {{ background-color: {Theme.INPUT_BORDER}; border: none; }}
-            QSplitter::handle:hover {{ background-color: {Theme.PORT_BG_HOVER.name()}; }}
-            QSplitter::handle:horizontal {{ width: 2px; margin: 0; }}
-            QSplitter::handle:vertical {{ height: 2px; margin: 0; }}
-        """
-        self.main_h_splitter.setStyleSheet(splitter_style)
-        self.right_v_splitter.setStyleSheet(splitter_style)
-
-        # 4. 控制台
-        self.console.setStyleSheet(
-            f"background-color: {Theme.CONSOLE_BG.name()}; color: {Theme.CONSOLE_TEXT.name()}; font-family: Consolas; font-size: 13px; padding: 10px; border: none;"
-        )
-        self.view.setStyleSheet(
-            f"QGraphicsView {{ background-color: {Theme.SCENE_BG.name()}; border: none; outline: none; }}"
-        )
-
-        # 5. 更新画布背景
+        self.console.setStyleSheet(f"""
+            QTextEdit {{
+                background: {Theme.CONSOLE_BG.name()}; color: {Theme.CONSOLE_TEXT.name()};
+                font-family: Consolas; font-size: 12px; padding: 5px 7px;
+                border: 1px solid {rim}; border-radius: 8px;
+            }}
+        """)
+        self.view.setStyleSheet(f"""
+            QGraphicsView {{
+                background: {surface}; border: 1px solid {rim};
+                border-radius: 17px; padding: 6px; outline: none;
+            }}
+        """)
         self.scene.setBackgroundBrush(Theme.SCENE_BG)
         self.inspector.apply_theme()
 
@@ -447,7 +481,7 @@ class MainWindow(QMainWindow):
     def toggle_sidebar(self):
         if not self.sidebar_widget.isHidden():
             self.sidebar_widget.hide()
-            self.btn_toggle_side.setText("▶")
+            self.btn_toggle_side.setText("›")
         else:
             self.sidebar_widget.show()
             sizes = self.main_h_splitter.sizes()
@@ -455,7 +489,7 @@ class MainWindow(QMainWindow):
             self.main_h_splitter.setSizes(
                 [200, max(300, sum(sizes) - 200 - inspector_width), inspector_width]
             )
-            self.btn_toggle_side.setText("◀")
+            self.btn_toggle_side.setText("‹")
 
     def _set_inspector_visible(self, visible):
         sizes = self.main_h_splitter.sizes()
@@ -634,16 +668,7 @@ class MainWindow(QMainWindow):
                     }
                 )
 
-        for conn in self.scene.connections:
-            in_port, out_port, _ = conn
-            data["edges"].append(
-                {
-                    "src_id": out_port.parentItem().id,
-                    "src_port": out_port.name,
-                    "tgt_id": in_port.parentItem().id,
-                    "tgt_port": in_port.name,
-                }
-            )
+        data["edges"] = [self.scene.serialize_edge(conn) for conn in self.scene.connections]
 
         try:
             with open(target_path, "w", encoding="utf-8") as f:
@@ -705,29 +730,9 @@ class MainWindow(QMainWindow):
             if isinstance(item, GroupItem):
                 self.view._finalize_group_state(item, node_map)
 
-        for e_data in data.get("edges", []):
-            src_node = node_map.get(e_data["src_id"])
-            tgt_node = node_map.get(e_data["tgt_id"])
-            if src_node and tgt_node:
-                src_port = next(
-                    (p for p in src_node.out_ports if p.name == e_data["src_port"]),
-                    None,
-                )
-                tgt_port = tgt_node.in_port
-                if src_port and tgt_port:
-                    edge = EdgeItem(
-                        src_port.scenePos(),
-                        tgt_port.scenePos(),
-                        style=self.edge_style,
-                    )
-                    edge.set_endpoint_colors(
-                        src_node.category_color, tgt_node.category_color
-                    )
-                    self.scene.addItem(edge)
-                    self.scene.connections.append((tgt_port, src_port, edge))
-                    src_port.set_connected(True)
-                    tgt_port.set_connected(True)
-                    edge.update_path(src_port.scenePos(), tgt_port.scenePos())
+        for edge in data.get("edges", []):
+            self.view._create_edge_from_data(edge, node_map)
+        self.scene.refresh_feedback()
 
         bus.log_emitted.emit(
             "SUCCESS", "System", f"📂 工作流加载就绪: {os.path.basename(file_path)}"
@@ -777,27 +782,7 @@ class MainWindow(QMainWindow):
                 "display_mode": "standard",
                 "x": float(vision.get("x", 0)) + 250,
                 "y": float(vision.get("y", 0)),
-                "config": {
-                    "节点标签": "寻图结果分流",
-                    "输入选择": "最后一个",
-                    "匹配模式": "首个匹配",
-                    "路由规则": [
-                        {
-                            "port": "找到目标",
-                            "path": "found",
-                            "operator": "等于",
-                            "target": "true",
-                        },
-                        {
-                            "port": "未找到",
-                            "path": "found",
-                            "operator": "等于",
-                            "target": "false",
-                        },
-                    ],
-                    "未匹配时": "终止工作流",
-                    "默认出口名称": "默认",
-                },
+                "config": vision_router_config(),
                 "signal_config": {
                     "outputs": {
                         "找到目标": {"value": ""},
@@ -894,7 +879,7 @@ class MainWindow(QMainWindow):
 
     # ================= 蓝图跃迁核心逻辑 =================
     def _on_run_blueprint_jump(self, run_id, file_path):
-        if run_id == self.engine.run_id and self.engine.is_running:
+        if run_id == self.engine.run_id and self.engine.is_running and not (stop_event and stop_event.is_set()):
             self.handle_blueprint_jump(file_path)
 
     def handle_blueprint_jump(self, file_path):
@@ -928,33 +913,19 @@ class MainWindow(QMainWindow):
                     "is_disabled": item.is_disabled,
                 }
 
-        edges_data = [
-            (out_p.parentItem().id, out_p.name, in_p.parentItem().id, in_p.name)
-            for in_p, out_p, _ in self.scene.connections
-        ]
+        edges_data = self.scene.execution_edges()
 
-        self.engine.load_from_ui(nodes_data, edges_data, source=self.workflow_source)
-        review = self.engine.review_execution()
+        try:
+            self.engine.load_from_ui(nodes_data, edges_data, source=self.workflow_source)
+            review = self.engine.review_execution()
+        except ValueError as exc:
+            bus.log_emitted.emit("ERROR", "Engine", str(exc))
+            return False
         if review.unknown:
             bus.log_emitted.emit("ERROR", "Security", review.describe())
             return False
-        from functions import func_system
-        if review.required and not func_system.SAFE_POWER_MODE:
-            if not self._confirm_execution_review(review):
-                bus.log_emitted.emit("WARN", "Security", "Execution authorization declined / 已拒绝执行授权")
-                return False
-            self.engine.authorize_execution(review.required)
         bus.log_emitted.emit("INFO", "Engine", f"开始工作流: {self.current_workflow_path}; 节点={len(nodes_data)}, 连线={len(edges_data)}")
         return self.engine.start_execution()
-
-    def _confirm_execution_review(self, review):
-        message = "\n".join([*self.workflow_notices, review.describe()])
-        answer = QMessageBox.warning(
-            self, "Execution review / 执行安全审查", message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        return answer == QMessageBox.StandardButton.Yes
 
     def stop_dag(self):
         if stop_event and self.engine.is_running:
@@ -966,6 +937,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.engine.is_running and stop_event:
             stop_event.set()
+        self.scene.clearSelection()
         super().closeEvent(event)
 
     def append_log(self, level, module, message):

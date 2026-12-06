@@ -7,8 +7,10 @@ import time
 
 import win32api
 import win32con
+import win32event
 import win32gui
 import win32process
+import pywintypes
 
 from core.event_bus import bus
 
@@ -176,17 +178,18 @@ def is_process_running(process_name):
 
 
 def kill_specific_processes(names):
-    valid_names = [name for name in names if name]
-    if not valid_names:
-        return
-    cmd = ["taskkill", "/F", "/T"]
-    for name in valid_names:
-        cmd.extend(["/IM", name])
-    try:
-        subprocess.run(cmd, capture_output=True, timeout=8)
-        log(f"{SHORT_NAME}：已批量强制结束进程 {valid_names}")
-    except Exception as e:
-        log(f"{SHORT_NAME}：批量结束进程出错: {e}")
+    from functions.func_okww import windows_process_inventory
+
+    names = {name.strip().casefold() for name in names if name.strip()}
+
+    def matching_names():
+        return {p["name"].casefold() for p in windows_process_inventory()} & names
+
+    for name in matching_names():
+        result = subprocess.run(["taskkill", "/F", "/T", "/IM", name],
+                                capture_output=True, timeout=8)
+        if name in matching_names():
+            raise RuntimeError(f"{name} 仍在运行 (taskkill {result.returncode})")
 
 
 def close_windows_by_titles(titles):
@@ -273,36 +276,38 @@ def kill_windows_by_titles(
                 if pid > 0:
                     pids.add(pid)
             except Exception:
-                pass
+                if win32gui.IsWindow(hwnd):
+                    raise
 
     win32gui.EnumWindows(enum_handler, None)
     log(
         f"{SHORT_NAME}：关闭扫描完成 → 找到 {len(matched_titles)} 个匹配窗口，{len(pids)} 个 PID"
     )
 
-    if not pids:
-        log(f"{SHORT_NAME}：⚠️ 未找到匹配进程！当前关键词：{titles}")
-        return
-
-    if graceful:
-        log(f"{SHORT_NAME}：执行优雅关闭...")
-        for hwnd in target_hwnds:
+    # Keep handles until verification finishes so a recycled PID cannot be targeted.
+    handles = {}
+    try:
+        for pid in pids:
             try:
-                win32api.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
-            except Exception:
-                pass
-        time.sleep(1.5)
-
-    for pid in pids:
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F", "/T"],
-                capture_output=True,
-                timeout=8,
-            )
-            log(f"{SHORT_NAME}：✅ 强制终止 PID {pid} 成功")
-        except Exception as e:
-            log(f"{SHORT_NAME}：❌ 终止 PID {pid} 失败: {e}")
+                handles[pid] = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+            except pywintypes.error as exc:
+                if exc.winerror != 87:  # The process has already exited.
+                    raise
+        if graceful and handles:
+            for hwnd in target_hwnds:
+                if win32gui.IsWindow(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] in handles:
+                    win32api.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            time.sleep(1.5)
+        for pid, handle in handles.items():
+            if win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_OBJECT_0:
+                continue
+            result = subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                                    capture_output=True, timeout=8)
+            if win32event.WaitForSingleObject(handle, 1500) != win32event.WAIT_OBJECT_0:
+                raise RuntimeError(f"PID {pid} 仍在运行 (taskkill {result.returncode})")
+    finally:
+        for handle in handles.values():
+            handle.Close()
 
 
 def _get_hwnds_by_pids(pids):

@@ -21,7 +21,7 @@ EFFECTS = {
     PROCESS: "Start/stop programs, including arbitrary command interpreters / 启停程序（含任意命令解释器）",
     SYSTEM: "Power, application termination or shared native-model resources / 电源、退出终端或共享原生模型资源",
     EXTERNAL: "Network requests or remote notifications / 网络请求或远程通知",
-    WORKFLOW: "Load another workflow; it needs a fresh review / 加载其他图纸，目标需重新审查",
+    WORKFLOW: "Load another workflow; validate the target before execution / 加载其他图纸，执行前校验目标",
 }
 
 # Reviewed against the implementations, including implicit side effects:
@@ -83,7 +83,7 @@ class Review:
         return frozenset(cap for finding in self.findings for cap in finding.capabilities)
 
     def describe(self):
-        lines = [f"Source / 来源: {self.source}; trust / 信任: untrusted until approved",
+        lines = [f"Source / 来源: {self.source}",
                  f"Fingerprint: {self.fingerprint[:16]}"]
         for finding in self.findings:
             lines.append(f"• {finding.node_id}: {finding.name}")
@@ -91,13 +91,12 @@ class Review:
             lines.extend(f"  {cap}: {EFFECTS[cap]}" for cap in sorted(finding.capabilities))
         if self.unknown:
             lines.append("Unsupported / 未识别或不支持: " + ", ".join(self.unknown))
-        lines.append("Approve this exact run only? / 仅授权本次运行？")
         return "\n".join(lines)
 
 
 def review_workflow(nodes, edges, source="local"):
     from nodes import NODE_REGISTRY
-    from .workflow import output_ports
+    from .workflow import input_ports, output_ports
     if source not in {"local", "external", "ai"}:
         raise ValueError("Unknown workflow source")
     findings, unknown = [], []
@@ -118,10 +117,15 @@ def review_workflow(nodes, edges, source="local"):
                 elif name == "删除记忆" and config.get("目标键名 (输入 * 擦除全部)") == "*":
                     details = ("Delete ALL persisted memory / 删除全部持久化记忆",)
                 findings.append(Finding(node_id, name, caps, details))
-    for src, src_port, tgt, tgt_port in edges:
+    for edge in edges:
+        if len(edge) not in {4, 5} or (len(edge) == 5 and not isinstance(edge[4], bool)):
+            unknown.append("Invalid edge format")
+            continue
+        src, src_port, tgt, tgt_port = edge[:4]
         if src not in nodes or tgt not in nodes:
             unknown.append(f"Dangling edge: {src} -> {tgt}")
-        elif tgt_port != "IN" or (
+        elif (nodes[tgt].get("name") in NODE_REGISTRY
+              and tgt_port not in input_ports(nodes[tgt]["name"], NODE_REGISTRY)) or (
             nodes[src].get("name") in NODE_REGISTRY
             and src_port not in output_ports(nodes[src]["name"], nodes[src].get("config", {}), NODE_REGISTRY)
         ):

@@ -62,6 +62,7 @@ def fetch_web_data(config, inputs):
                 "value": new_keys,
             }
         else:
+            inputs.get("__global_context__", {})[output_var_name] = []
             bus.log_emitted.emit(
                 "WARN", "Network", f"[{tag}] 👻 未发现符合正则的新数据"
             )

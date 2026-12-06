@@ -5,7 +5,7 @@ on:
       version:
         description: Release version (MAJOR.MINOR.PATCH)
         required: true
-        default: '3.0.1'
+        default: '3.0.2'
       source_ref:
         description: Full source commit SHA
         required: true

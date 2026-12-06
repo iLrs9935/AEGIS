@@ -23,29 +23,34 @@ class Theme:
 
     PRESETS = {
         "Command Terminal": {
-            "BG_COLOR": "#1E1E1E",
-            "SCENE_BG": "#222222",
-            "GRID_COLOR": "#2A2A2A",
-            "NODE_BG": "#353535",
-            "NODE_TITLE_BG": "#3F51B5",
-            "NODE_BORDER_DEFAULT": "#111111",
-            "NODE_BORDER_SELECTED": "#FFFFFF",
-            "NODE_TEXT": "#FFFFFF",
-            "NODE_TEXT_DIM": "#AAAAAA",
-            "PORT_BG_DEFAULT": "#555555",
-            "PORT_BG_CONNECTED": "#00E676",
-            "PORT_BG_HOVER": "#00B0FF",
-            "EDGE_DEFAULT": "#AAAAAA",
-            "EDGE_ACTIVE": "#00E676",
+            "BG_COLOR": "#1A2031",
+            "SCENE_BG": "#1C2435",
+            "GRID_COLOR": "#485573",
+            "NODE_BG": "#303C54",
+            "NODE_TITLE_BG": "#334B78",
+            "NODE_BORDER_DEFAULT": "#536687",
+            "NODE_BORDER_SELECTED": "#C5D8FF",
+            "NODE_TEXT": "#EDF3FF",
+            "NODE_TEXT_DIM": "#A8B6CF",
+            "PORT_BG_DEFAULT": "#6E81A3",
+            "PORT_BG_CONNECTED": "#72E4C3",
+            "PORT_BG_HOVER": "#8FB9FF",
+            "EDGE_DEFAULT": "#8091AF",
+            "EDGE_ACTIVE": "#72E4C3",
             "EDGE_SELECTED": "#FFFFFF",
-            "EDGE_SELECTED_GLOW": (0, 230, 118, 100),
-            "INPUT_BG": "#222222",
-            "INPUT_TEXT": "#EEEEEE",
-            "INPUT_BORDER": "#111111",
-            "TEXTAREA_BG": "#1A1A1A",
-            "TEXTAREA_TEXT": "#A6E22E",
-            "UI_HIGHLIGHT": "#3F51B5",
+            "EDGE_SELECTED_GLOW": (143, 185, 255, 105),
+            "INPUT_BG": "#192438",
+            "INPUT_TEXT": "#EDF3FF",
+            "INPUT_BORDER": "#3B4B68",
+            "TEXTAREA_BG": "#121C2D",
+            "TEXTAREA_TEXT": "#D6E2F8",
+            "UI_HIGHLIGHT": "#3D5E99",
             "UI_HIGHLIGHT_TEXT": "#FFFFFF",
+            "CONSOLE_BG": "#131C2C",
+            "SURFACE_ALT": "#293246",
+            "FROST_TINT": "#A297E7",
+            "RUN_BG": "#99DDF4",
+            "STOP_BG": "#F2A6B0",
         },
         "夜之城": {
             "BG_COLOR": "#0D0E15",
@@ -106,6 +111,10 @@ class Theme:
             "TOOLTIP_TEXT": "#F8FAFC",
             "CONSOLE_BG": "#FFFFFF",
             "CONSOLE_TEXT": "#334155",
+            "LOG_INFO": "#075985",
+            "LOG_WARN": "#92400E",
+            "LOG_ERROR": "#B91C1C",
+            "LOG_SUCCESS": "#166534",
             "DISABLED_TEXT": "#94A3B8",
             "RUN_BG": "#15803D",
             "STOP_BG": "#DC2626",
@@ -279,6 +288,7 @@ class Theme:
         cls.EDGE_ACTIVE = QColor(palette["EDGE_ACTIVE"])
         cls.EDGE_SELECTED = QColor(palette["EDGE_SELECTED"])
         cls.SURFACE_ALT = QColor(palette.get("SURFACE_ALT", palette["INPUT_BG"]))
+        cls.FROST_TINT = QColor(palette.get("FROST_TINT", palette["NODE_TITLE_BG"]))
         cls.MENU_BG = QColor(palette.get("MENU_BG", palette["NODE_BG"]))
         cls.MENU_TEXT = QColor(palette.get("MENU_TEXT", palette["NODE_TEXT"]))
         cls.MENU_BORDER = QColor(palette.get("MENU_BORDER", palette["INPUT_BORDER"]))
@@ -328,6 +338,18 @@ class Theme:
         return QColor(cls.TEXT_ON_LIGHT if luminance >= 160 else cls.TEXT_ON_DARK)
 
     @classmethod
+    def glass_surface(cls, color) -> str:
+        base = QColor(color)
+        highlight = base.lighter(111)
+        highlight.setAlpha(222)
+        base.setAlpha(205)
+        return (
+            "qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            f"stop:0 rgba({highlight.red()}, {highlight.green()}, {highlight.blue()}, {highlight.alpha()}), "
+            f"stop:1 rgba({base.red()}, {base.green()}, {base.blue()}, {base.alpha()}))"
+        )
+
+    @classmethod
     def menu_stylesheet(cls) -> str:
         """Shared context-menu styling; no caller owns literal text colors."""
         return f"""
@@ -335,14 +357,14 @@ class Theme:
                 background-color: {cls.MENU_BG.name()};
                 color: {cls.MENU_TEXT.name()};
                 border: 1px solid {cls.MENU_BORDER.name()};
-                border-radius: 6px;
-                padding: 4px;
+                border-radius: 10px;
+                padding: 5px;
             }}
             QMenu::item {{
                 padding: 6px 22px 6px 12px;
                 min-width: 110px;
                 background-color: transparent;
-                border-radius: 4px;
+                border-radius: 6px;
             }}
             QMenu::item:selected {{
                 background-color: {cls.UI_HIGHLIGHT};

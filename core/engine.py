@@ -4,6 +4,7 @@ import networkx as nx
 from copy import deepcopy
 from uuid import uuid4
 from .context import ExecutionContext
+from .workflow import feedback_edge_indices
 from .security import ExecutionPolicy, PermissionDenied, review_workflow
 from PyQt6.QtCore import QObject, QRunnable, QThread, QThreadPool, QTimer, pyqtSlot
 
@@ -147,8 +148,11 @@ class DAGEngine(QObject):
         if self.is_running:
             raise RuntimeError("Cannot replace a running workflow")
         nodes_info = deepcopy(nodes_info)
-        for info in nodes_info.values():
-            info["config"] = resolve_config(info.get("config", {}))
+        for node_id, info in nodes_info.items():
+            try:
+                info["config"] = resolve_config(info.get("config", {}))
+            except ValueError as exc:
+                raise ValueError(f"{info['name']} ({node_id})：{exc}") from exc
         self.source = source
         self._edges_data = deepcopy(edges_data)
         self.policy = None
@@ -159,43 +163,14 @@ class DAGEngine(QObject):
         for node_id in nodes_info:
             self.graph.add_node(node_id)
 
-        # 【核心修复】：用一个独立的“影子图”来做纯净测谎
-        shadow_graph = nx.MultiDiGraph()
-        shadow_graph.add_nodes_from(self.graph.nodes())
-
-        # 【黑魔法 1：拓扑找环，精准标记时光回溯线】
-        for edge_index, (src, src_p, tgt, tgt_p) in enumerate(edges_data):
-            signal_key = f"{src}:{src_p}:{tgt}:{tgt_p}:{edge_index}"
-            # 真实图加上连线
-            edge_key = self.graph.add_edge(
-                src,
-                tgt,
-                src_port=src_p,
-                tgt_port=tgt_p,
-                is_feedback=False,
-                signal_key=signal_key,
+        feedback = feedback_edge_indices(edges_data)
+        for index, edge in enumerate(edges_data):
+            src, src_port, tgt, tgt_port = edge[:4]
+            self.graph.add_edge(
+                src, tgt, src_port=src_port, tgt_port=tgt_port,
+                is_feedback=index in feedback,
+                signal_key=f"{src}:{src_port}:{tgt}:{tgt_port}:{index}",
             )
-            # 影子图同步加线，准备测谎
-            shadow_key = shadow_graph.add_edge(src, tgt)
-
-            try:
-                # 在影子图里查环
-                nx.find_cycle(shadow_graph, orientation="original")
-
-                # 如果没报错，说明刚才加的这根线导致了死循环！
-                # 1. 真实图中，将它降维成回溯线
-                self.graph[src][tgt][edge_key]["is_feedback"] = True
-                # 2. 【最关键一步】从影子图中把这根毒线拔掉！防止它污染后续的正常连线检测
-                shadow_graph.remove_edge(src, tgt, shadow_key)
-
-                bus.log_emitted.emit(
-                    "WARN",
-                    "Engine",
-                    "🌀 精准识别出闭环！已将连线降维为『时光回溯线』。",
-                )
-            except nx.NetworkXNoCycle:
-                # 没环，一切正常放行
-                pass
 
     def review_execution(self):
         self._assert_owner_thread()
@@ -218,13 +193,24 @@ class DAGEngine(QObject):
             )
             return False
 
+        # A feedback transition starts a new iteration immediately. A sibling on
+        # that same port would otherwise be silently lost.
+        for source, target, data in self.graph.edges(data=True):
+            if data["is_feedback"]:
+                port = data["src_port"]
+                siblings = [v for _, v, d in self.graph.out_edges(source, data=True) if d["src_port"] == port]
+                if len(siblings) > 1:
+                    self.execution_failed = True
+                    bus.log_emitted.emit("ERROR", "Engine", f"{source} · {port}：回路线与其他连线共用出口，请在回到 {target} 前完成旁支。")
+                    return False
+
         try:
             review = self.review_execution()
             from functions import func_system
             if func_system.SAFE_POWER_MODE:
                 self.policy = ExecutionPolicy.authorize(review, read_only=True)
             elif self.policy is None:
-                self.policy = ExecutionPolicy.authorize(review)
+                self.policy = ExecutionPolicy.authorize(review, review.required)
             if self.policy.fingerprint != review.fingerprint:
                 raise PermissionDenied("Workflow changed after review")
             for node_id, info in self.node_data_map.items():
@@ -240,7 +226,7 @@ class DAGEngine(QObject):
         self.run_id = uuid4().hex
         self._managed = True
         self._run_fingerprint = review.fingerprint
-        # Grants are consumed by this run; subsequent starts need fresh approval.
+        # Capture a fresh execution snapshot for each run, without a prompt.
         self._run_policy, self.policy = self.policy, None
         bus.log_emitted.emit(
             "INFO", "Security",
@@ -341,6 +327,7 @@ class DAGEngine(QObject):
         node_inputs["__global_context__"] = self.global_context
         node_inputs["__node_id__"] = node_id
         node_inputs["__run_id__"] = self.run_id
+        node_inputs["__feedback__"] = bool(injected_signals)
         node_inputs["__signals__"] = received_signals
         node_inputs["__values__"] = [signal.get("value") for signal in received_signals]
         node_inputs["__value__"] = (
@@ -482,31 +469,20 @@ class DAGEngine(QObject):
                 "signal_config", {}
             )
 
-            loop_target = None
-            loop_envelope = None
-            for u, v, edge_key, edge_data in self.graph.out_edges(
-                node_id, keys=True, data=True
-            ):
-                src_port = edge_data.get("src_port")
-                if src_port in active_ports and edge_data.get(
-                    "is_feedback", False
-                ):
-                    envelope = build_signal_envelope(
-                        node_id, src_port, result_data, source_signal_config
-                    )
-                    loop_target = v
-                    loop_envelope = envelope
-                    loop_signal_key = edge_data.get("signal_key", edge_key)
-                    break
-
-            if loop_target:
-                # 触发回溯，绝对不向外溢出 Skipped
+            outgoing = list(self.graph.out_edges(node_id, keys=True, data=True))
+            active = [edge for edge in outgoing if edge[3]["src_port"] in active_ports]
+            loops = [edge for edge in active if edge[3]["is_feedback"]]
+            if loops:
+                if len(active) != 1:
+                    self._abort_execution("本轮同时命中回路和其他出口，请分开执行。", node_id)
+                    return
+                _, target, edge_key, data = loops[0]
+                port = data["src_port"]
+                envelope = build_signal_envelope(node_id, port, result_data, source_signal_config)
+                envelope["target_port"] = data["tgt_port"]
                 self._resolve_dependency(
-                    loop_target,
-                    "Time_Loop",
-                    src_node_id=node_id,
-                    envelope=loop_envelope,
-                    signal_key=loop_signal_key,
+                    target, "Time_Loop", src_node_id=node_id, envelope=envelope,
+                    signal_key=data.get("signal_key", edge_key),
                 )
             else:
                 for u, v, edge_key, edge_data in self.graph.out_edges(
@@ -524,6 +500,7 @@ class DAGEngine(QObject):
                                 result_data,
                                 source_signal_config,
                             )
+                            envelope["target_port"] = edge_data["tgt_port"]
                             self._resolve_dependency(
                                 v,
                                 "Trigger",

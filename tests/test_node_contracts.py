@@ -152,7 +152,7 @@ class NodeContractTests(unittest.TestCase):
                     self.assertEqual(context["codes"], ["CODE1234"])
 
     def test_missing_inputs_follow_documented_defaults_or_fail_closed(self):
-        failures = {"物理点击", "连续物理点击", "动态变量粘贴", "信号分流器", "记录兑换码结果"}
+        failures = {"物理点击", "连续物理点击", "动态变量粘贴", "信号分流器", "记录兑换码结果", "追加并保存对话"}
         ports = {"数组遍历器": "队列为空(完成)", "OK-WW任务监控": "最终失败", "OK-WW安全清理": "清理失败", "多文本合并": "缺少变量", "大模型推理": "推理报错"}
         for name in CASES:
             with self.subTest(node=name):
@@ -170,7 +170,7 @@ class NodeContractTests(unittest.TestCase):
 
     def test_missing_configuration_and_zero_length_boundaries(self):
         required = {"状态检测", "视觉寻图", "启动程序", "结束进程", "运行新图纸",
-                    "写入记忆", "读取记忆", "删除记忆", "信号分流器", "通用网页嗅探"}
+                    "写入记忆", "读取记忆", "删除记忆", "信号分流器", "通用网页嗅探", "追加并保存对话"}
         # Explicitly keep power, keyboard and clipboard seams mocked even when
         # exercising their old defaults. No real action may escape this fixture.
         self.doubles["nodes.notifications.execute_bark_push"].reset_mock()
@@ -220,6 +220,8 @@ class NodeContractTests(unittest.TestCase):
             with self.subTest(node=name):
                 self.assertEqual(self.invoke(name, config, self.inputs(overrides))["active_port"], port)
         self.doubles["nodes.memory.vault.read"].return_value = None
+        self.assertEqual(self.invoke("读取记忆")["active_port"], "提取成功")
+        self.doubles["nodes.memory.vault.read"].side_effect = lambda key, default, strict: default
         self.assertEqual(self.invoke("读取记忆")["active_port"], "无此记忆")
         self.invoke("删除记忆", {"目标键名 (输入 * 擦除全部)": "*"})
         self.doubles["nodes.memory.vault.wipe_all"].assert_called_once()
@@ -252,7 +254,7 @@ class NodeContractTests(unittest.TestCase):
             "OK-WW任务监控": "nodes.okww.read_appended_logs",
             "OK-WW安全清理": "nodes.okww._relevant_processes",
         }
-        handled = {"唤醒并置顶窗口": "已唤醒(继续)", "结束进程": "已清理", "大模型推理": "推理报错", "OK-WW监控初始化": "环境占用", "OK-WW任务监控": "失败可重试", "OK-WW安全清理": "清理失败"}
+        handled = {"唤醒并置顶窗口": "激活失败", "结束进程": "清理失败", "Bark通知": "发送失败", "大模型推理": "推理报错", "OK-WW监控初始化": "环境占用", "OK-WW任务监控": "失败可重试", "OK-WW安全清理": "清理失败"}
         for name, path in dependencies.items():
             with self.subTest(node=name):
                 double = self.doubles[path]
@@ -269,6 +271,76 @@ class NodeContractTests(unittest.TestCase):
                 result = self.invoke(name)
                 for key, value in expected.items():
                     self.assertEqual(result.get(key), value)
+
+    def test_wired_memory_keeps_false_zero_empty_and_null_distinct_from_no_wire(self):
+        config = {"记忆键名 (Key)": "sample", "写入来源": "输入连线"}
+        write = self.doubles["nodes.memory.vault.write"]
+        for value in (False, 0, "", None, {"found": True}):
+            with self.subTest(value=value):
+                self.invoke("写入记忆", config, {"__signals__": [{"value": value}]})
+                stored = write.call_args.args[1]
+                self.assertEqual(type(stored), type(value))
+                self.assertEqual(stored, value)
+        write.reset_mock()
+        with self.assertRaises(ValueError):
+            self.invoke("写入记忆", config, {"__signals__": [], "__value__": None})
+        write.assert_not_called()
+
+    def test_persistence_failures_do_not_commit_context_or_report_success(self):
+        inputs = self.inputs()
+        write = self.doubles["nodes.memory.vault.write"]
+        write.return_value = False
+        with self.assertRaises(RuntimeError):
+            self.invoke("追加并保存对话", inputs=inputs)
+        self.assertEqual(inputs["__global_context__"]["history"], [])
+        write.return_value = True
+        self.invoke("追加并保存对话", inputs=inputs)
+        self.assertEqual(len(inputs["__global_context__"]["history"]), 1)
+        for key, method in (("one", "delete"), ("*", "wipe_all")):
+            self.doubles["nodes.memory.vault." + method].return_value = False
+            with self.assertRaises(RuntimeError):
+                self.invoke("删除记忆", {"目标键名 (输入 * 擦除全部)": key})
+
+    def test_wired_gates_use_boolean_values_and_legacy_outputs_stay_compatible(self):
+        from core.signals import build_signal_envelope
+        wires = {"__signals__": [{"value": True}, {"value": False}]}
+        self.assertIs(self.invoke("逻辑与门", {"判断来源": "输入连线"}, wires)["value"], False)
+        self.assertIs(self.invoke("逻辑或门", {"判断来源": "输入连线"}, wires)["value"], True)
+        with self.assertRaises(ValueError):
+            self.invoke("逻辑非门", {"判断来源": "输入连线"}, {"__value__": "false"})
+        old = self.invoke("逻辑与门", {"检测信号列表": "flag"})
+        self.assertEqual(old["active_port"], "等待中")
+        self.assertIs(build_signal_envelope("gate", "等待中", old)["value"], True)
+
+    def test_feedback_continues_nested_array_without_reloading_it(self):
+        inputs = self.inputs({"__value__": [["a"], ["b"]]})
+        self.assertEqual(self.invoke("数组遍历器", inputs=inputs)["value"], ["a"])
+        inputs.update(__feedback__=True, __value__=["a"])
+        self.assertEqual(self.invoke("数组遍历器", inputs=inputs)["value"], ["b"])
+        self.assertEqual(self.invoke("数组遍历器", inputs=inputs)["active_port"], "队列为空(完成)")
+
+    def test_cancelled_jump_emits_no_switch_request(self):
+        self.doubles["nodes.system.execute_sleep"].return_value = False
+        self.assertEqual(self.invoke("运行新图纸")["status"], "Cancelled")
+        from nodes.system import bus as system_bus
+        system_bus.blueprint_jump_requested.emit.assert_not_called()
+        system_bus.run_blueprint_jump_requested.emit.assert_not_called()
+
+    def test_false_bark_and_window_results_cannot_take_success_ports(self):
+        self.doubles["nodes.notifications.execute_bark_push"].return_value = False
+        self.assertEqual(self.invoke("Bark通知")["active_port"], "发送失败")
+        self.doubles["nodes.system.force_activate_window"].return_value = False
+        self.assertEqual(self.invoke("唤醒并置顶窗口")["active_port"], "激活失败")
+
+    def test_process_cleanup_checks_survivors_and_does_not_kill_absent_targets(self):
+        from functions.func_window import kill_specific_processes
+        remaining = [{"name": "target.exe"}]
+        with patch("functions.func_okww.windows_process_inventory", side_effect=[[], remaining, remaining]), patch("functions.func_window.subprocess.run") as run:
+            kill_specific_processes(["target.exe"])
+            run.assert_not_called()
+            run.return_value.returncode = 5
+            with self.assertRaisesRegex(RuntimeError, "仍在运行"):
+                kill_specific_processes(["target.exe"])
 
     def test_specific_wrong_field_types_fail_before_persistence_or_inference(self):
         for name, field in (("文本输入", "存入变量名"), ("信号暂存器", "变量名"),

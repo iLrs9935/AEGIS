@@ -1,6 +1,70 @@
 """Backward-compatible document migration; permissions are never imported."""
 from copy import deepcopy
 import math
+import networkx as nx
+
+
+LEGACY_NODE_OPTIONS = {
+    "文本输入": ("输出内容", "完成信号"),
+    "多文本合并": ("输出内容", "完成信号"),
+    "等待时间": ("输出内容", "完成信号"),
+    "文本展示": ("展示来源", "运行变量"),
+    "写入记忆": ("写入来源", "兼容旧接线"),
+    "读取记忆": ("输出内容", "带字段的对象"),
+    "信号暂存器": ("输出内容", "完成信号"),
+    "信号中继器": ("判断来源", "运行变量"),
+    "逻辑与门": ("判断来源", "运行变量"),
+    "逻辑或门": ("判断来源", "运行变量"),
+    "逻辑非门": ("判断来源", "运行变量"),
+    "构建提示词": ("输出内容", "完成信号"),
+    "大模型推理": ("提示词来源", "运行变量"),
+    "加载并组装对话": ("输出内容", "完成信号"),
+}
+
+
+def restored_config(name, config):
+    option = LEGACY_NODE_OPTIONS.get(name)
+    if option:
+        key, previous_default = option
+        return {key: previous_default, **config}
+    return config
+
+
+def feedback_edge_indices(edges):
+    """Prefer saved loop edges. Infer unmarked cycles in the original edge order."""
+    forward = nx.DiGraph()
+    feedback = set()
+    # On a partial paste a former loop edge may now be an ordinary connection.
+    def marked(item):
+        edge = item[1]
+        return len(edge) == 5 and edge[4] is True
+
+    for index, edge in sorted(enumerate(edges), key=marked):
+        src, _, tgt, _ = edge[:4]
+        forward.add_nodes_from((src, tgt))
+        if nx.has_path(forward, tgt, src):
+            feedback.add(index)
+        else:
+            forward.add_edge(src, tgt)
+    return feedback
+
+
+def vision_router_config():
+    return {
+        "节点标签": "寻图结果分流",
+        "输入选择": "最后一个",
+        "匹配模式": "首个匹配",
+        "路由规则": [
+            {"port": "找到目标", "path": "found", "operator": "等于", "target": "true"},
+            {"port": "未找到", "path": "found", "operator": "等于", "target": "false"},
+        ],
+        "未匹配时": "终止工作流",
+        "默认出口名称": "默认",
+    }
+
+
+def input_ports(name, registry):
+    return registry[name]["schema"].get("__in_ports__", ["IN"])
 
 
 def output_ports(name, config, registry):
@@ -79,8 +143,13 @@ def validate_document(data, registry):
     if len(ids) != len(set(ids)):
         raise ValueError("Duplicate node IDs")
     for edge in data["edges"]:
-        if edge["src_id"] not in ids or edge["tgt_id"] not in ids or edge["tgt_port"] != "IN":
+        if "is_feedback" in edge and not isinstance(edge["is_feedback"], bool):
+            raise ValueError("is_feedback must be a boolean")
+        if edge["src_id"] not in nodes or edge["tgt_id"] not in nodes:
             raise ValueError("Dangling or unsupported workflow edge")
+        target = nodes[edge["tgt_id"]]
+        if edge["tgt_port"] not in input_ports(target.get("type", target.get("name")), registry):
+            raise ValueError("Unsupported target port")
         node = nodes[edge["src_id"]]
         name = node.get("type", node.get("name"))
         ports = output_ports(name, node.get("config", {}), registry)

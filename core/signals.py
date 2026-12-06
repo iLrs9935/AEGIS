@@ -16,6 +16,20 @@ class SignalValidationError(ValueError):
     """Raised when an emitted value violates a receiver's input contract."""
 
 
+def single_input_value(inputs, *, default=...):
+    """Select one active wire, distinguishing an absent wire from a JSON null."""
+    packets = inputs.get("__signals__")
+    if packets:
+        if len(packets) != 1:
+            raise SignalValidationError("收到多条有效进线，请只连接一个数据来源")
+        return packets[0]["value"]
+    if packets is None and "__value__" in inputs:
+        return inputs["__value__"]
+    if default is ...:
+        raise SignalValidationError("需要一条输入连线，请连接上游输出或更改数据来源")
+    return default
+
+
 def parse_signal_value(value):
     """Parse friendly inspector text into a scalar/container when possible."""
     if not isinstance(value, str):

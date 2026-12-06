@@ -11,10 +11,10 @@
 1. 顶层固定为 `meta`、`nodes`、`groups`、`edges`。`meta` 使用 `{"theme":"Command Terminal","edge_style":"curve","source":"ai","click_mode_version":1}`；无分组则 `groups: []`。
 2. 节点 `id` 全图唯一，`type` 使用真实注册类型，`name` 只是显示名称。不要把英文翻译、显示名或自创“并行/结束/条件”节点填入 `type`。
 3. 按下文完整模板填写节点外观字段。每列 x 加 280，同列分支 y 至少相差 150；保持 `w:190,h:84,_expanded_height:84,display_mode:"standard"`。
-4. 所有边都是 `{"src_id":"来源ID","src_port":"真实出口","tgt_id":"目标ID","tgt_port":"IN"}`。出口名称逐字匹配；分流器出口来自 `路由规则[].port`，不能擅用 `OUT`。
+4. 普通连线使用 `{"src_id":"来源ID","src_port":"真实出口","tgt_id":"目标ID","tgt_port":"IN"}`。出口名称逐字匹配；分流器出口来自 `路由规则[].port`，不能擅用 `OUT`。多文本合并另支持目标端口 `A`、`B`。回路线可保存 `"is_feedback":true`。
 5. `config` 中普通数字通常写字符串，枚举选一项，不要把 schema 的枚举数组整段填进去；`路由规则` 等结构化配置例外，保留数组/对象。`$FILE$`、`$TEXTAREA$` 是控件标记，要替换为实际路径/文本。
 6. 不猜测密钥。Bark 地址写 `${ENV:AEGIS_BARK_URL}`，由用户在本机配置。未知路径用明确占位文本；不要把占位值宣称为已经能执行。
-7. 高风险工作流须经用户逐次审查授权，JSON 不携带可生效的 `trusted` / `permissions`。`--autorun` 不授予权限，`--safe-power` 会拒绝高风险能力；跳转的目标图纸重新审查。
+正常运行不弹人工审批：本地、导入和 AI 图纸、--autorun 及图纸跳转均直接执行。--safe-power 仍为主动选择的只读模式；未知节点、无效连线和执行中配置变化仍被拦截。
 8. 默认生成无环图。仅在明确需要遍历/重试时增加反馈线，并设置耗尽、尝试次数或超时出口。不要让同一个节点实例在尚未结束时重入。
 
 ## 数据怎样传：只记住一个 value
@@ -25,12 +25,12 @@
 - 要输出常量，写“常量文本”：`"false"` 解析为布尔 false，`"0"` 为数字 0，`"[1,2]"` 为数组。若要业务字符串 `false`，覆盖文本需是带 JSON 引号的 `"\"false\""`。
 - `input.type` 仅可为 `any/boolean/number/string/object/array/null`。`required:true` 拒绝缺失或 null；布尔 false、数字 0、空字符串仍是有效业务值。
 - 多条正向进线会等待每条均触发或跳过；至少一条触发才运行，全部跳过则跳过。不是任意进线先到就立刻运行。
-- 有明确上游数据的节点用连线传 value；兼容变量通过节点自带配置读写。**并非所有节点都会自动读取或原样转发 value**：例如“文本输入/多文本合并/文本展示”主要通过变量名共享文本；需要传递指定 value 时核查实现或设置出口覆盖文本。
+- 新图可用文本输入的 `输出内容=输入的文本`、等待的 `输出内容=原样传递输入` 和展示的 `展示来源=输入连线` 直接传递文字。生成 JSON 时显式填写这些选项；省略它们会按旧图规则加载。
 - 上下文仅在本次运行中共享，下一次运行重新创建；跨运行持久化使用记忆/账本节点。并行写同一变量时最后提交者覆盖，尽量分配独立变量名，汇合后再消费。
 
 ## 从无副作用的完整图纸开始
 
-这份 JSON 可直接加载并执行：把文本存为 `greeting`，再由展示节点读取同名变量。
+此图将问候文字沿连线交给展示节点，同时保留名为 `greeting` 的运行变量供其他节点使用。
 
 ```json
 {
@@ -39,14 +39,14 @@
     {
       "id":"text","type":"文本输入","name":"写入问候","category":"文本",
       "display_mode":"standard","x":0,"y":0,"w":190,"h":84,"_expanded_height":84,
-      "config":{"节点标签":"问候","文本内容":"你好，AEGIS！","存入变量名":"greeting"},
+      "config":{"节点标签":"问候","输出内容":"输入的文本","文本内容":"你好，AEGIS！","存入变量名":"greeting"},
       "signal_config":{"outputs":{"文本输出":{"value":""}},"input":{"type":"any","required":false}},
       "is_disabled":false,"is_collapsed":false
     },
     {
       "id":"show","type":"文本展示","name":"显示问候","category":"文本",
       "display_mode":"standard","x":280,"y":0,"w":190,"h":84,"_expanded_height":84,
-      "config":{"节点标签":"结果","读取变量名":"greeting","展示内容":""},
+      "config":{"节点标签":"结果","展示来源":"输入连线","读取变量名":"greeting","展示内容":""},
       "signal_config":{"outputs":{"通过":{"value":""}},"input":{"type":"any","required":false}},
       "is_disabled":false,"is_collapsed":false
     }

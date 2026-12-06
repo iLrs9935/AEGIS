@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
 from core.signals import normalise_signal_config
 
 from .theme import Theme
+from .node_help import wiring_note
 
 
 CATEGORY_ICONS = {
@@ -146,7 +147,8 @@ class RouteRulesEditor(QWidget):
         self.rows.append(row)
         self.rows_layout.addWidget(frame)
 
-        port.textChanged.connect(self.changed.emit)
+        # Commit a rename once. An empty intermediate edit must not delete wires.
+        port.editingFinished.connect(self.changed.emit)
         path.textChanged.connect(self.changed.emit)
         operator.currentTextChanged.connect(self.changed.emit)
         target.textChanged.connect(self.changed.emit)
@@ -194,6 +196,15 @@ class RouteRulesEditor(QWidget):
 
 class NodeWidget(QWidget):
     config_changed = pyqtSignal()
+    # Fields stay serialized when hidden, so switching modes preserves their values.
+    CONDITIONAL_FIELDS = {
+        "读取变量名": ("展示来源", {"运行变量"}),
+        "要写入的值 (可接线)": ("写入来源", {"面板固定值", "兼容旧接线"}),
+        "控制变量名": ("判断来源", {"运行变量"}),
+        "检测信号列表": ("判断来源", {"运行变量"}),
+        "检测变量名": ("判断来源", {"运行变量"}),
+        "读取Prompt变量": ("提示词来源", {"运行变量"}),
+    }
 
     def __init__(self, config_schema):
         super().__init__()
@@ -203,12 +214,14 @@ class NodeWidget(QWidget):
         self.layout.setSpacing(6)
 
         self.inputs = {}
+        self.field_labels = {}
 
         for key, value_def in config_schema.items():
             if key.startswith("__"):
                 continue
 
             label = QLabel(key)
+            self.field_labels[key] = label
             label.setWordWrap(True)
             # 删掉写死的 setStyleSheet
             self.layout.addWidget(label)
@@ -254,6 +267,7 @@ class NodeWidget(QWidget):
 
             elif value_def == "$TEXTAREA$":
                 te = QTextEdit()
+                te.setReadOnly(key == "展示内容")
                 te.setAcceptRichText(False)
                 te.setMinimumHeight(100)
                 te.textChanged.connect(self.config_changed.emit)
@@ -268,6 +282,15 @@ class NodeWidget(QWidget):
 
         # 核心：初始化完毕后，立刻刷一遍当前的主题皮肤
         self.apply_theme()
+        self.config_changed.connect(self._update_field_visibility)
+        self._update_field_visibility()
+
+    def _update_field_visibility(self):
+        for field, (selector, values) in self.CONDITIONAL_FIELDS.items():
+            if field in self.inputs and selector in self.inputs:
+                visible = self.inputs[selector].currentText() in values
+                self.field_labels[field].setVisible(visible)
+                self.inputs[field].setVisible(visible)
 
     def apply_theme(self):
         qss = f"""
@@ -408,6 +431,14 @@ class PortItem(QGraphicsItem):
         painter.drawEllipse(
             QRectF(-self.radius, -self.radius, self.radius * 2, self.radius * 2)
         )
+        if not self.is_output and self.name != "IN":
+            font = painter.font()
+            font.setPixelSize(9)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(Theme.NODE_TEXT)
+            painter.drawText(self.boundingRect(), Qt.AlignmentFlag.AlignCenter, self.name)
+            return
         inner = QColor(color)
         inner.setAlpha(220 if self.is_connected else 130)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -425,6 +456,7 @@ class EdgeItem(QGraphicsPathItem):
         self.setZValue(-1)
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.source_pos = QPointF(source_pos)
+        self.is_feedback = False
         self.target_pos = QPointF(target_pos)
         self.source_color = QColor(Theme.EDGE_ACTIVE)
         self.target_color = QColor(Theme.PORT_BG_HOVER)
@@ -672,7 +704,7 @@ class EdgeItem(QGraphicsPathItem):
             QPen(
                 QBrush(gradient),
                 3.0 if self.isSelected() else core_width,
-                Qt.PenStyle.SolidLine,
+                Qt.PenStyle.DashLine if self.is_feedback else Qt.PenStyle.SolidLine,
                 Qt.PenCapStyle.RoundCap,
             )
         )
@@ -768,6 +800,7 @@ class NodeItem(QGraphicsItem):
         self.display_mode = "standard"
         self.is_collapsed = False  # 兼容旧工作流：icon 模式视为 collapsed
         schema = dict(config_schema) if config_schema else {}
+        input_names = schema.pop("__in_ports__", ["IN"])
         self.out_ports_names = schema.pop("__out_ports__", ["OUT"])
         self.out_port_descriptions = schema.pop("__out_descriptions__", {}) or {}
         self.default_input_contract = {
@@ -790,7 +823,8 @@ class NodeItem(QGraphicsItem):
         self.setZValue(1)
         self.setAcceptHoverEvents(True)
 
-        self.in_port = PortItem(self, "IN", is_output=False)
+        self.in_ports = {name: PortItem(self, name, is_output=False) for name in input_names}
+        self.in_port = self.in_ports["IN"]
         self.out_ports = [
             PortItem(self, port_name, is_output=True)
             for port_name in self.out_ports_names
@@ -890,6 +924,7 @@ class NodeItem(QGraphicsItem):
         names = [str(name).strip() for name in names if str(name).strip()]
         names = list(dict.fromkeys(names)) or ["未配置"]
         old_ports = list(self.out_ports)
+        old_names = {port: port.name for port in old_ports}
         old_by_name = {port.name: port for port in old_ports}
         reserved = {old_by_name[name] for name in names if name in old_by_name}
         used = set()
@@ -941,7 +976,8 @@ class NodeItem(QGraphicsItem):
         self.out_ports_names = names
         migrated = {
             "outputs": {
-                name: previous_outputs.get(name, {"value": ""}) for name in names
+                port.name: previous_outputs.get(old_names.get(port, port.name), {"value": ""})
+                for port in new_ports
             },
             "input": self.signal_config.get("input", self.default_input_contract),
         }
@@ -956,13 +992,18 @@ class NodeItem(QGraphicsItem):
     def _refresh_port_hover_labels(self):
         if not hasattr(self, "port_hover_labels"):
             return
+        self.in_port.setToolTip(wiring_note(self.node_type))
         for port in self.out_ports:
             label = self.port_hover_labels[port.name]
-            label.set_text(self.get_port_hover_text(port.name))
+            description = self.get_port_hover_text(port.name)
+            port.setToolTip(description)
+            label.set_text(description)
             label.setPos(port.pos())
 
     def _update_port_positions(self):
-        self.in_port.setPos(0, self.height / 2)
+        for index, port in enumerate(self.in_ports.values()):
+            offset = (index - (len(self.in_ports) - 1) / 2) * 24
+            port.setPos(0, self.height / 2 + offset)
         count = max(1, len(self.out_ports))
         maximum_spacing = 22.0 if self.display_mode == "icon" else 24.0
         spacing = min(maximum_spacing, (self.height - 20) / max(1, count - 1))
@@ -1077,9 +1118,22 @@ class NodeItem(QGraphicsItem):
         fill = QColor(Theme.NODE_BG)
         if self.is_disabled:
             fill = fill.darker(125)
-        painter.setBrush(QBrush(fill))
+        glass = QLinearGradient(body.topLeft(), body.bottomRight())
+        highlight = fill.lighter(115)
+        highlight.setAlpha(232)
+        fill.setAlpha(204)
+        glass.setColorAt(0, highlight)
+        glass.setColorAt(1, fill)
+        painter.setBrush(QBrush(glass))
         painter.setPen(QPen(border, 2.4 if self.isSelected() or self.exec_status != "Idle" else 1.2))
         painter.drawPath(body_path)
+
+        reflection = QLinearGradient(body.topLeft(), body.bottomLeft())
+        reflection.setColorAt(0, QColor(255, 255, 255, 64))
+        reflection.setColorAt(0.52, QColor(255, 255, 255, 0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QBrush(reflection), 1.0))
+        painter.drawRoundedRect(body.adjusted(2, 2, -2, -2), radius - 2, radius - 2)
 
         icon_size = 48.0 if self.display_mode == "icon" else 52.0
         if self.display_mode == "icon":

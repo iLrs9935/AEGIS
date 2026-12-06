@@ -33,7 +33,8 @@ def classify(test):
     cls = type(test).__name__
     module = type(test).__module__
     native = ("test_real_child_receives_clean_dll_search_env_cwd_and_arguments",
-              "test_real_windows_dll_search_is_reset_and_restored_even_on_error")
+              "test_real_windows_dll_search_is_reset_and_restored_even_on_error",
+              "test_real_helper_waits_for_parent_exit_and_records_result")
     if any(name.endswith(item) for item in native):
         layer = "windows_runtime"
     elif module == "test_execution_security" or cls in {"SystemPowerActionTests", "PowerHALTests", "DailyWorkflowPolicyTests", "OKWWNodePolicyTests"}:

@@ -96,7 +96,6 @@ class DailyRuntimeTests(QtTestCase):
                 mock.patch('nodes.system.execute_start_process', side_effect=launch),
                 mock.patch('nodes.system.execute_sleep', return_value=True),
                 mock.patch('nodes.okww.execute_sleep', return_value=True),
-                mock.patch.object(window, '_confirm_execution_review', return_value=True),
                 mock.patch('nodes.timers.execute_sleep', return_value=True),
                 mock.patch('nodes.notifications.execute_reliable_bark_push', return_value={'delivered': True, 'queued': False}),
                 mock.patch('functions.func_window.get_target_window', return_value=(99, (0, 0, 100, 100))),
