@@ -28,6 +28,8 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPainterPathStroker,
     QPen,
+    QPolygonF,
+    QRadialGradient,
 )
 from PyQt6.QtWidgets import (
     QColorDialog,
@@ -63,6 +65,7 @@ CATEGORY_ICONS = {
     "时间": "◷",
     "触发": "▶",
     "视觉": "◉",
+    "OK-WW": "◈",
     "General": "•",
 }
 
@@ -293,6 +296,8 @@ class NodeWidget(QWidget):
                 self.inputs[field].setVisible(visible)
 
     def apply_theme(self):
+        border = Theme.input_border_subtle()
+        accent = Theme.accent().name()
         qss = f"""
             QLabel {{
                 color: {Theme.NODE_TEXT_DIM.name()};
@@ -300,40 +305,51 @@ class NodeWidget(QWidget):
                 font-weight: 600;
                 border: none;
                 background: transparent;
-                padding-top: 5px;
+                padding-top: 6px;
+            }}
+            QFrame#routeRuleRow {{
+                background: {Theme.subtle_fill(10)};
+                border: none;
+                border-left: 2px solid {accent};
+                border-radius: 3px;
             }}
             QLineEdit, QComboBox {{
-                background: {Theme.INPUT_BG};
+                background: {Theme.subtle_fill(12)};
                 color: {Theme.INPUT_TEXT};
-                border: 1px solid {Theme.INPUT_BORDER};
-                border-radius: 7px;
-                padding: 7px 9px;
+                border: 1px solid {border};
+                border-radius: 5px;
+                padding: 5px 8px;
                 min-height: 20px;
                 font-size: 12px;
             }}
-            QLineEdit:focus, QComboBox:focus, QTextEdit:focus {{
-                border: 1px solid {Theme.PORT_BG_HOVER.name()};
+            QLineEdit:hover, QComboBox:hover, QTextEdit:hover {{
+                border-color: {Theme.rgba(Theme.accent(), 145)};
             }}
-            QComboBox::drop-down {{ border: none; }}
+            QLineEdit:focus, QComboBox:focus, QTextEdit:focus {{
+                background: {Theme.INPUT_BG};
+                border: 1px solid {accent};
+            }}
             QTextEdit {{
                 background: {Theme.TEXTAREA_BG};
                 color: {Theme.TEXTAREA_TEXT};
-                border: 1px solid {Theme.INPUT_BORDER};
-                border-radius: 7px;
-                padding: 8px;
+                border: 1px solid {border};
+                border-radius: 5px;
+                padding: 7px 8px;
                 font-size: 12px;
-                font-family: Consolas;
+                font-family: "Cascadia Mono", Consolas, monospace;
             }}
             QPushButton {{
-                background: {Theme.INPUT_BG};
-                color: {Theme.INPUT_TEXT};
-                border: 1px solid {Theme.INPUT_BORDER};
-                border-radius: 7px;
-                min-height: 30px;
+                background: {Theme.subtle_fill(14)};
+                color: {Theme.NODE_TEXT.name()};
+                border: none;
+                border-radius: 5px;
+                min-height: 28px;
+                padding: 0 10px;
+                font-weight: 600;
+                font-size: 12px;
             }}
             QPushButton:hover {{
-                background: {Theme.NODE_TITLE_BG.name()};
-                color: {Theme.NODE_TEXT.name()};
+                background: {Theme.subtle_fill(24)};
             }}
         """
         self.setStyleSheet(qss)
@@ -411,27 +427,17 @@ class PortItem(QGraphicsItem):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         parent_color = getattr(self.parentItem(), "category_color", Theme.PORT_BG_HOVER)
         if self.is_drag_hovered:
-            color = QColor(parent_color).lighter(135)
+            color = QColor(parent_color).lighter(125)
         elif self.is_connected:
             color = QColor(parent_color)
         else:
             color = Theme.PORT_BG_DEFAULT
 
-        if self.is_drag_hovered:
-            glow = QColor(color)
-            glow.setAlpha(70)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(glow))
-            painter.drawEllipse(
-                QRectF(-self.radius * 1.7, -self.radius * 1.7, self.radius * 3.4, self.radius * 3.4)
-            )
-
-        painter.setBrush(QBrush(Theme.NODE_BG))
-        painter.setPen(QPen(color, 2.2))
-        painter.drawEllipse(
-            QRectF(-self.radius, -self.radius, self.radius * 2, self.radius * 2)
-        )
         if not self.is_output and self.name != "IN":
+            r = self.radius + 1.0
+            painter.setBrush(QBrush(Theme.NODE_BG))
+            painter.setPen(QPen(color, 1.6))
+            painter.drawEllipse(QRectF(-r, -r, r * 2, r * 2))
             font = painter.font()
             font.setPixelSize(9)
             font.setBold(True)
@@ -439,11 +445,15 @@ class PortItem(QGraphicsItem):
             painter.setPen(Theme.NODE_TEXT)
             painter.drawText(self.boundingRect(), Qt.AlignmentFlag.AlignCenter, self.name)
             return
-        inner = QColor(color)
-        inner.setAlpha(220 if self.is_connected else 130)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(inner))
-        painter.drawEllipse(QRectF(-2.6, -2.6, 5.2, 5.2))
+
+        r = 5.8 if self.is_drag_hovered else 4.6
+        painter.setPen(QPen(Theme.SCENE_BG, 1.8))
+        painter.setBrush(QBrush(color if (self.is_connected or self.is_drag_hovered) else Theme.NODE_BG))
+        painter.drawEllipse(QRectF(-r, -r, r * 2, r * 2))
+        if not self.is_connected and not self.is_drag_hovered:
+            painter.setPen(QPen(color, 1.6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QRectF(-r + 0.8, -r + 0.8, (r - 0.8) * 2, (r - 0.8) * 2))
 
 
 class EdgeItem(QGraphicsPathItem):
@@ -677,56 +687,57 @@ class EdgeItem(QGraphicsPathItem):
         gradient.setColorAt(0.52, QColor(Theme.EDGE_ACTIVE))
         gradient.setColorAt(1.0, self.target_color)
 
-        glow_color = QColor(self.source_color)
-        glow_color.setAlpha(95 if self.isSelected() else 34)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        glow_width = {
-            "curve": 5.0,
-            "orthogonal": 4.5,
-            "circuit": 4.0,
-        }[self.edge_style]
         core_width = {
-            "curve": 2.2,
-            "orthogonal": 2.0,
+            "curve": 2.0,
+            "orthogonal": 1.9,
             "circuit": 1.8,
         }[self.edge_style]
-        painter.setPen(
-            QPen(
-                glow_color,
-                8.0 if self.isSelected() else glow_width,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-            )
-        )
-        painter.drawPath(self.path())
 
-        painter.setPen(
-            QPen(
-                QBrush(gradient),
-                3.0 if self.isSelected() else core_width,
-                Qt.PenStyle.DashLine if self.is_feedback else Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.isSelected():
+            sel = QColor(self.source_color)
+            sel.setAlpha(65)
+            painter.setPen(
+                QPen(sel, 5.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             )
+            painter.drawPath(self.path())
+
+        pen = QPen(
+            QBrush(gradient),
+            2.8 if self.isSelected() else core_width,
+            Qt.PenStyle.DashLine if self.is_feedback else Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
         )
+        if self.is_feedback:
+            pen.setDashPattern([6, 4.5])
+        painter.setPen(pen)
         painter.drawPath(self.path())
 
         if self.edge_style == "circuit":
-            # Two luminous vias make the H/V/45 trace read like a PCB route.
             for fraction, color in (
                 (0.34, self.source_color),
                 (0.68, self.target_color),
             ):
                 pad = self.path().pointAtPercent(fraction)
-                painter.setPen(QPen(color, 1.2))
-                painter.setBrush(QBrush(QColor(Theme.NODE_BG)))
-                painter.drawEllipse(pad, 3.4, 3.4)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QBrush(color))
-                painter.drawEllipse(pad, 1.35, 1.35)
+                painter.setPen(QPen(color, 1.3))
+                painter.setBrush(QBrush(QColor(Theme.SCENE_BG)))
+                painter.drawEllipse(pad, 3.0, 3.0)
 
+        # Clean directional endpoint chevron kissing the outer edge of the target port
+        tip = self.target_pos
+        arrow_tip_x = tip.x() - 5.6
+        arrow_back_x = arrow_tip_x - 6.4
+        arrow = QPolygonF(
+            [
+                QPointF(arrow_tip_x, tip.y()),
+                QPointF(arrow_back_x, tip.y() - 3.6),
+                QPointF(arrow_back_x + 1.8, tip.y()),
+                QPointF(arrow_back_x, tip.y() + 3.6),
+            ]
+        )
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(self.target_color))
-        painter.drawEllipse(self.target_pos, 3.2, 3.2)
+        painter.drawPolygon(arrow)
 
 
 # ===================================================
@@ -764,14 +775,9 @@ class NodeHoverLabel(QGraphicsItem):
         if not self.text:
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        background = QColor(Theme.TOOLTIP_BG)
-        background.setAlpha(232)
-        accent = getattr(
-            self.parentItem(), "category_color", QColor(Theme.PORT_BG_HOVER)
-        )
-        painter.setBrush(QBrush(background))
-        painter.setPen(QPen(accent, 1.0))
-        painter.drawRoundedRect(self._rect, 7.0, 7.0)
+        painter.setBrush(QBrush(QColor(Theme.TOOLTIP_BG)))
+        painter.setPen(QPen(Theme.hairline_color(), 1.0))
+        painter.drawRoundedRect(self._rect, 4.0, 4.0)
         painter.setFont(self.font)
         painter.setPen(Theme.TOOLTIP_TEXT)
         painter.drawText(self._rect, Qt.AlignmentFlag.AlignCenter, tr(self.text))
@@ -780,7 +786,7 @@ class NodeHoverLabel(QGraphicsItem):
 class NodeItem(QGraphicsItem):
     MODE_SIZES = {
         "icon": (76.0, 76.0),
-        "standard": (190.0, 84.0),
+        "standard": (196.0, 84.0),
     }
 
     def __init__(
@@ -797,6 +803,7 @@ class NodeItem(QGraphicsItem):
         self.category = category or "General"
         self.exec_status = "Idle"
         self.is_disabled = False
+        self._is_hovered = False
         self.display_mode = "standard"
         self.is_collapsed = False  # 兼容旧工作流：icon 模式视为 collapsed
         schema = dict(config_schema) if config_schema else {}
@@ -1042,7 +1049,7 @@ class NodeItem(QGraphicsItem):
             self.widget.update_textarea(text)
 
     def boundingRect(self) -> QRectF:
-        return QRectF(-7, -7, self.width + 14, self.height + 14)
+        return QRectF(-10, -10, self.width + 20, self.height + 24)
 
     def contextMenuEvent(self, event):
         # Node naming lives in the inspector title.  Let the view provide the
@@ -1055,15 +1062,19 @@ class NodeItem(QGraphicsItem):
         event.accept()
 
     def hoverEnterEvent(self, event):
+        self._is_hovered = True
         self.setToolTip(tr(self.name))
         self._refresh_port_hover_labels()
         for label in self.port_hover_labels.values():
             label.show()
+        self.update()
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
+        self._is_hovered = False
         for label in self.port_hover_labels.values():
             label.hide()
+        self.update()
         super().hoverLeaveEvent(event)
 
     def itemChange(self, change, value):
@@ -1091,20 +1102,28 @@ class NodeItem(QGraphicsItem):
     def paint(self, painter: QPainter, option, widget=None):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         body = QRectF(0, 0, self.width, self.height)
-        radius = 18.0 if self.display_mode == "icon" else 14.0
+        radius = 10.0 if self.display_mode == "icon" else 8.0
         body_path = QPainterPath()
         body_path.addRoundedRect(body, radius, radius)
 
+        dark = Theme.is_dark()
         accent = self.category_color
         if self.is_disabled:
             accent = QColor(Theme.STATUS_SKIPPED)
 
-        if self.isSelected():
-            glow = QColor(accent)
-            glow.setAlpha(75)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(glow, 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawPath(body_path)
+        icon_fg = QColor(accent)
+        if not dark:
+            lum = (icon_fg.red() * 299 + icon_fg.green() * 587 + icon_fg.blue() * 114) / 1000
+            if lum > 155:
+                icon_fg = icon_fg.darker(132)
+
+        # Minimal crisp flat shadow
+        shadow = QColor(0, 0, 0, 32 if dark else 14)
+        shadow_path = QPainterPath()
+        shadow_path.addRoundedRect(body.translated(0, 2.0), radius, radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(shadow))
+        painter.drawPath(shadow_path)
 
         status_colors = {
             "Running": QColor(Theme.STATUS_RUNNING),
@@ -1113,29 +1132,43 @@ class NodeItem(QGraphicsItem):
             "Skipped": QColor(Theme.STATUS_SKIPPED),
             "Disabled": QColor(Theme.STATUS_SKIPPED),
         }
-        border = status_colors.get(self.exec_status, accent if self.isSelected() else Theme.NODE_BORDER_DEFAULT)
+        status_color = status_colors.get(self.exec_status)
 
         fill = QColor(Theme.NODE_BG)
         if self.is_disabled:
-            fill = fill.darker(125)
-        glass = QLinearGradient(body.topLeft(), body.bottomRight())
-        highlight = fill.lighter(115)
-        highlight.setAlpha(232)
-        fill.setAlpha(204)
-        glass.setColorAt(0, highlight)
-        glass.setColorAt(1, fill)
-        painter.setBrush(QBrush(glass))
-        painter.setPen(QPen(border, 2.4 if self.isSelected() or self.exec_status != "Idle" else 1.2))
+            fill = fill.darker(118) if dark else fill.darker(105)
+        painter.setBrush(QBrush(fill))
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPath(body_path)
 
-        reflection = QLinearGradient(body.topLeft(), body.bottomLeft())
-        reflection.setColorAt(0, QColor(255, 255, 255, 64))
-        reflection.setColorAt(0.52, QColor(255, 255, 255, 0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QBrush(reflection), 1.0))
-        painter.drawRoundedRect(body.adjusted(2, 2, -2, -2), radius - 2, radius - 2)
+        # Crisp flat 3px left category accent bar in standard mode
+        if self.display_mode != "icon":
+            painter.save()
+            painter.setClipPath(body_path)
+            painter.fillRect(QRectF(0, 0, 3.5, self.height), status_color or accent)
+            painter.restore()
 
-        icon_size = 48.0 if self.display_mode == "icon" else 52.0
+        # Quiet 1px structural border -> sharp accent border on select/hover/status
+        if status_color is not None:
+            border = status_color
+            border_width = 1.8
+        elif self.isSelected():
+            border = icon_fg
+            border_width = 1.8
+        elif self._is_hovered:
+            border = QColor(icon_fg)
+            border.setAlpha(185)
+            border_width = 1.2
+        else:
+            border = Theme.hairline_color()
+            border_width = 1.0
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(border, border_width))
+        painter.drawPath(body_path)
+
+        # Borderless flat icon tile
+        icon_size = 42.0 if self.display_mode == "icon" else 38.0
         if self.display_mode == "icon":
             icon_rect = QRectF(
                 (self.width - icon_size) / 2,
@@ -1144,22 +1177,24 @@ class NodeItem(QGraphicsItem):
                 icon_size,
             )
         else:
-            icon_rect = QRectF(14, (self.height - icon_size) / 2, icon_size, icon_size)
+            icon_rect = QRectF(15, (self.height - icon_size) / 2, icon_size, icon_size)
 
         icon_bg = QColor(accent)
-        icon_bg.setAlpha(38)
-        painter.setPen(QPen(accent, 1.2))
+        icon_bg.setAlpha(34 if dark else 26)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(icon_bg))
-        painter.drawRoundedRect(icon_rect, 13, 13)
-        painter.setPen(accent)
+        painter.drawRoundedRect(icon_rect, 7, 7)
+
+        painter.setPen(icon_fg)
         icon_font = painter.font()
         icon_font.setBold(True)
-        icon_font.setPointSize(18 if self.display_mode == "icon" else 16)
+        icon_font.setPointSize(16 if self.display_mode == "icon" else 14)
         painter.setFont(icon_font)
         painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, tr(self.category_icon))
 
         if self.display_mode != "icon":
-            text_left = icon_rect.right() + 13
+            text_left = icon_rect.right() + 11
+            text_width = self.width - text_left - 14
             painter.setPen(Theme.DISABLED_TEXT if self.is_disabled else Theme.NODE_TEXT)
             title_font = painter.font()
             title_font.setBold(True)
@@ -1167,10 +1202,10 @@ class NodeItem(QGraphicsItem):
             title_font.setStrikeOut(self.is_disabled)
             painter.setFont(title_font)
             title = QFontMetricsF(title_font).elidedText(
-                tr(self.name), Qt.TextElideMode.ElideRight, int(self.width - text_left - 20)
+                tr(self.name), Qt.TextElideMode.ElideRight, int(text_width)
             )
             painter.drawText(
-                QRectF(text_left, 17, self.width - text_left - 20, 24),
+                QRectF(text_left, 19, text_width, 23),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 title,
             )
@@ -1181,18 +1216,20 @@ class NodeItem(QGraphicsItem):
             meta_font.setStrikeOut(False)
             meta_font.setPointSize(8)
             painter.setFont(meta_font)
-            meta_text = self.category
+            meta_text = QFontMetricsF(meta_font).elidedText(
+                tr(self.category), Qt.TextElideMode.ElideRight, int(text_width)
+            )
             painter.drawText(
-                QRectF(text_left, 43, self.width - text_left - 20, 20),
+                QRectF(text_left, 44, text_width, 18),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                tr(meta_text),
+                meta_text,
             )
 
         if self.exec_status != "Idle":
-            status_color = status_colors.get(self.exec_status, accent)
-            painter.setPen(QPen(fill, 2))
-            painter.setBrush(QBrush(status_color))
-            painter.drawEllipse(QPointF(self.width - 11, 11), 5, 5)
+            dot_color = status_colors.get(self.exec_status, accent)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(dot_color))
+            painter.drawEllipse(QPointF(self.width - 11, 11), 3.8, 3.8)
 
 # ===================================================
 # GroupItem
@@ -1270,15 +1307,15 @@ class GroupItem(QGraphicsItem):
     def apply_theme(self):
         if hasattr(self, "title_label"):
             self.title_label.setStyleSheet(
-                f"color: {Theme.NODE_TEXT.name()}; font-weight: bold; font-size: 16px; border: none;"
+                f"color: {Theme.NODE_TEXT.name()}; font-weight: 700; font-size: 13px; border: none;"
             )
         if hasattr(self, "toggle_cb"):
             self.toggle_cb.setStyleSheet(
-                f"color: {Theme.NODE_TEXT.name()}; font-weight: bold; font-size: 12px;"
+                f"color: {Theme.NODE_TEXT.name()}; font-weight: 600; font-size: 11px;"
             )
         if hasattr(self, "lock_cb"):
             self.lock_cb.setStyleSheet(
-                f"color: {Theme.NODE_TEXT.name()}; font-weight: bold; font-size: 12px;"
+                f"color: {Theme.NODE_TEXT.name()}; font-weight: 600; font-size: 11px;"
             )
 
     def _nodes_inside_expanded_bounds(self):
@@ -1446,27 +1483,40 @@ class GroupItem(QGraphicsItem):
         return super().itemChange(change, value)
 
     def paint(self, painter: QPainter, option, widget=None):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.boundingRect()
         path = QPainterPath()
-        path.addRoundedRect(self.boundingRect(), 10, 10)
+        path.addRoundedRect(rect, 8, 8)
 
-        bg_color = QColor(self.group_color)
-        bg_color.setAlpha(42 if self.toggle_cb.isChecked() else 24)
+        enabled = self.toggle_cb.isChecked()
+        accent = QColor(self.group_color) if enabled else QColor(Theme.STATUS_SKIPPED)
+        bg_color = QColor(accent)
+        bg_color.setAlpha(24 if enabled else 14)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(bg_color))
+        painter.drawPath(path)
 
-        pen_color = (
-            QColor(Theme.STATUS_SKIPPED)
-            if not self.toggle_cb.isChecked()
-            else QColor(self.group_color)
-        )
-        painter.setPen(QPen(pen_color, 2 if self.isSelected() else 1))
+        # Flat tinted header band
+        painter.save()
+        painter.setClipPath(path)
+        header_bg = QColor(accent)
+        header_bg.setAlpha(46 if enabled else 26)
+        painter.fillRect(QRectF(0, 0, self.width, 35), header_bg)
+        painter.restore()
+
+        pen_color = QColor(accent)
+        pen_color.setAlpha(210 if self.isSelected() else 120)
+        pen_style = Qt.PenStyle.SolidLine if (self.isSelected() or self.is_locked) else Qt.PenStyle.DashLine
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(pen_color, 1.6 if self.isSelected() else 1.0, pen_style))
         painter.drawPath(path)
 
         if not self.is_collapsed:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(Theme.NODE_TEXT_DIM))
-            triangle = [
-                QPointF(self.width - 15, self.height - 3),
-                QPointF(self.width - 3, self.height - 15),
-                QPointF(self.width - 3, self.height - 3),
-            ]
-            painter.drawPolygon(triangle)
+            grip = QColor(Theme.NODE_TEXT_DIM)
+            grip.setAlpha(140)
+            painter.setPen(QPen(grip, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for offset in (6, 10, 14):
+                painter.drawLine(
+                    QPointF(self.width - offset, self.height - 4),
+                    QPointF(self.width - 4, self.height - offset),
+                )

@@ -5,7 +5,7 @@ import os
 import sys
 import uuid
 
-from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QKeySequence,
@@ -29,8 +29,9 @@ from core.workflow import feedback_edge_indices, restored_config, vision_router_
 from nodes import NODE_REGISTRY
 
 from .graph_items import EdgeItem, GroupItem, NodeItem, PortItem
-from .material import grain_brush, paint_atmosphere
+from .material import paint_atmosphere
 from .theme import Theme
+from .workbench import NODE_MIME
 
 
 class AEGISScene(QGraphicsScene):
@@ -103,24 +104,26 @@ class AEGISScene(QGraphicsScene):
             bus.log_emitted.emit("ERROR", "System", f"💾 保存 UI 配置失败: {e}")
 
     def drawBackground(self, painter: QPainter, rect: QRectF):
-        """绘制 n8n 风格的低干扰点阵画布。"""
+        """绘制低干扰双级点阵画布。"""
         grid_size = Theme.GRID_SIZE
         left = int(rect.left()) - (int(rect.left()) % grid_size)
         top = int(rect.top()) - (int(rect.top()) % grid_size)
 
+        dark = Theme.is_dark()
         minor = QColor(Theme.GRID_COLOR)
-        minor.setAlpha(150)
-        major = QColor(Theme.GRID_COLOR).lighter(135)
-        major.setAlpha(190)
+        minor.setAlpha(115 if dark else 145)
+        major = QColor(Theme.GRID_COLOR).lighter(138) if dark else QColor(Theme.GRID_COLOR).darker(118)
+        major.setAlpha(185 if dark else 190)
+
+        minor_pen = QPen(minor, 1.25)
+        major_pen = QPen(major, 2.2)
         x = left
         while x < rect.right():
+            x_major = round(x / grid_size) % 4 == 0
             y = top
             while y < rect.bottom():
-                is_major = (
-                    round(x / grid_size) % 4 == 0
-                    and round(y / grid_size) % 4 == 0
-                )
-                painter.setPen(QPen(major if is_major else minor, 2.0 if is_major else 1.2))
+                is_major = x_major and (round(y / grid_size) % 4 == 0)
+                painter.setPen(major_pen if is_major else minor_pen)
                 painter.drawPoint(int(x), int(y))
                 y += grid_size
             x += grid_size
@@ -304,9 +307,14 @@ class AEGISScene(QGraphicsScene):
 
 
 class AEGISView(QGraphicsView):
+    zoom_changed = pyqtSignal(float)
+    history_changed = pyqtSignal(bool, bool)
+    graph_modified = pyqtSignal()
+
     def __init__(self, scene: AEGISScene):
         super().__init__(scene)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAcceptDrops(True)
         self.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.TextAntialiasing
@@ -315,7 +323,7 @@ class AEGISView(QGraphicsView):
         # 设置 FullViewportUpdate 保证缩放平移时不留残影
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
 
-        # 左键空白区域拖动用于框选；中键平移仍由下方鼠标事件单独接管。
+        # 左键空白区域拖动用于框选；中键或空格+左键平移由下方鼠标事件接管。
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         # 必须完整框住图元才选中，避免框内节点时把背后的大逻辑组误选上。
         self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
@@ -339,6 +347,7 @@ class AEGISView(QGraphicsView):
         # 初始化缩放比例
         self._zoom = 1.0
         self._is_panning = False
+        self._space_held = False
         self._pan_start = None
         self._clipboard = None
         self._paste_count = 0
@@ -346,6 +355,7 @@ class AEGISView(QGraphicsView):
         # 画布历史使用完整快照，避免每种节点操作都维护一套易漏的反向命令。
         self._history = []
         self._history_index = -1
+        self._saved_history_index = 0
         self._history_limit = 100
         self._history_restoring = False
         self._history_timer = QTimer(self)
@@ -569,6 +579,25 @@ class AEGISView(QGraphicsView):
         finally:
             self._history_restoring = False
 
+    def can_undo(self):
+        return self._history_index > 0
+
+    def can_redo(self):
+        return self._history_index < len(self._history) - 1
+
+    def is_modified(self):
+        return self._history_index != self._saved_history_index
+
+    def mark_saved(self):
+        self._history_timer.stop()
+        self._capture_history_now()
+        self._saved_history_index = self._history_index
+        self.graph_modified.emit()
+
+    def _emit_history_state(self):
+        self.history_changed.emit(self.can_undo(), self.can_redo())
+        self.graph_modified.emit()
+
     def _schedule_history_capture(self, *_):
         if not self._history_restoring:
             self._history_timer.start()
@@ -588,17 +617,24 @@ class AEGISView(QGraphicsView):
 
         if self._history_index < len(self._history) - 1:
             self._history = self._history[: self._history_index + 1]
+            if self._saved_history_index > self._history_index:
+                self._saved_history_index = -1
         self._history.append(serialized)
         if len(self._history) > self._history_limit:
             self._history.pop(0)
+            self._saved_history_index = max(-1, self._saved_history_index - 1)
         self._history_index = len(self._history) - 1
+        self._emit_history_state()
 
     def reset_history(self):
         """把当前画布设为新的撤销起点（新建/加载工作流时调用）。"""
         self._history_timer.stop()
         self._history = []
         self._history_index = -1
+        self._saved_history_index = 0
         self._capture_history_now()
+        self._saved_history_index = self._history_index
+        self._emit_history_state()
 
     def undo(self):
         self._history_timer.stop()
@@ -609,6 +645,7 @@ class AEGISView(QGraphicsView):
 
         self._history_index -= 1
         self._restore_scene(json.loads(self._history[self._history_index]))
+        self._emit_history_state()
         bus.log_emitted.emit("INFO", "UI", "↶ 已撤销")
         return True
 
@@ -621,6 +658,7 @@ class AEGISView(QGraphicsView):
 
         self._history_index += 1
         self._restore_scene(json.loads(self._history[self._history_index]))
+        self._emit_history_state()
         bus.log_emitted.emit("INFO", "UI", "↷ 已重做")
         return True
 
@@ -866,6 +904,11 @@ class AEGISView(QGraphicsView):
 
     def _add_node_to_scene(self, node_name: str, view_pos):
         scene_pos = self.mapToScene(view_pos)
+        return self._spawn_node_at_scene_pos(node_name, scene_pos)
+
+    def _spawn_node_at_scene_pos(self, node_name: str, scene_pos: QPointF):
+        if node_name not in NODE_REGISTRY:
+            return None
         meta = NODE_REGISTRY[node_name]
         node = NodeItem(
             str(uuid.uuid4()),
@@ -878,7 +921,51 @@ class AEGISView(QGraphicsView):
         self.scene().addItem(node)
         self.scene().clearSelection()
         node.setSelected(True)
+        self._history_timer.stop()
+        self._capture_history_now()
         return node
+
+    def add_node_at_center(self, node_name: str):
+        """Spawn a node near the center of the visible canvas without stacking."""
+        center = self.mapToScene(self.viewport().rect().center())
+        target = QPointF(center.x() - 104, center.y() - 41)
+        existing = [
+            item.pos()
+            for item in self.scene().items()
+            if isinstance(item, NodeItem)
+        ]
+        for _ in range(12):
+            if not any(abs(p.x() - target.x()) < 24 and abs(p.y() - target.y()) < 24 for p in existing):
+                break
+            target = QPointF(target.x() + 30, target.y() + 30)
+        node = self._spawn_node_at_scene_pos(node_name, target)
+        self.setFocus()
+        return node
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(NODE_MIME):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasFormat(NODE_MIME):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        if event.mimeData().hasFormat(NODE_MIME):
+            node_name = bytes(event.mimeData().data(NODE_MIME)).decode("utf-8", errors="ignore")
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            scene_pos = self.mapToScene(pos)
+            self._spawn_node_at_scene_pos(
+                node_name, QPointF(scene_pos.x() - 104, scene_pos.y() - 41)
+            )
+            event.acceptProposedAction()
+            self.setFocus()
+            return
+        super().dropEvent(event)
 
     def add_vision_router(self, vision):
         """Insert a configured two-way router next to an image search."""
@@ -1097,12 +1184,67 @@ class AEGISView(QGraphicsView):
             event.accept()
             return
 
+        # Space + 左键拖动平滑平移画布
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_held = True
+            if not self._is_panning:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+
         # 其他按键交给父类默认处理
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_held = False
+            if not self._is_panning:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
 
     # =========================================================
     # --- [核心实装]：无限画布与视角引擎 (Zoom & Pan) ---
     # =========================================================
+
+    def set_zoom(self, level: float):
+        target = max(0.2, min(3.0, float(level)))
+        current = self.transform().m11() or 1.0
+        factor = target / current
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.scale(factor, factor)
+        self._zoom = self.transform().m11()
+        self.zoom_changed.emit(self._zoom)
+
+    def zoom_in(self):
+        self.set_zoom((self.transform().m11() or 1.0) * 1.15)
+
+    def zoom_out(self):
+        self.set_zoom((self.transform().m11() or 1.0) / 1.15)
+
+    def fit_to_content(self):
+        items = [
+            item for item in self.scene().items()
+            if isinstance(item, (NodeItem, GroupItem)) and item.isVisible()
+        ]
+        if not items:
+            self.set_zoom(1.0)
+            self.centerOn(0, 0)
+            return
+        bounds = items[0].sceneBoundingRect()
+        for item in items[1:]:
+            bounds = bounds.united(item.sceneBoundingRect())
+        bounds = bounds.adjusted(-80, -80, 80, 80)
+        self.fitInView(bounds, Qt.AspectRatioMode.KeepAspectRatio)
+        if self.transform().m11() > 1.25:
+            self.set_zoom(1.25)
+            self.centerOn(bounds.center())
+
+    def fitInView(self, *args, **kwargs):
+        super().fitInView(*args, **kwargs)
+        self._zoom = self.transform().m11()
+        self.zoom_changed.emit(self._zoom)
 
     def drawBackground(self, painter: QPainter, rect: QRectF):
         """接管底层渲染：实现永远覆盖全视口、不随拖拽移动的壁纸"""
@@ -1114,7 +1256,7 @@ class AEGISView(QGraphicsView):
         # 获取当前窗口的真实物理尺寸
         target_rect = QRectF(self.viewport().rect())
 
-        paint_atmosphere(painter, target_rect, Theme.SCENE_BG, 58)
+        paint_atmosphere(painter, target_rect, Theme.SCENE_BG, 52)
 
         # 2. 绘制自定义背景图
         scene = self.scene()
@@ -1146,8 +1288,6 @@ class AEGISView(QGraphicsView):
             # 极速渲染：利用 Qt 原生底层直接映射裁切区域，拒绝使用 .scaled() 导致的拖拽卡顿！
             painter.drawPixmap(target_rect, scene.bg_pixmap, source_crop)
 
-        painter.setOpacity(0.5)
-        painter.fillRect(target_rect, grain_brush())
         painter.restore()
 
         # 3. 呼叫 Scene 绘制原有的网格线（因为 restore 了，画笔又回到了跟随拖拽的无限物理世界）
@@ -1161,28 +1301,21 @@ class AEGISView(QGraphicsView):
         # 黑魔法：将坐标系转换的中心锚点强行绑定到鼠标当前位置
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
 
-        # 判断滚轮方向 (向前推 > 0，向后滚 < 0)
-        if event.angleDelta().y() > 0:
-            zoom_factor = zoom_in_factor
-            self._zoom *= zoom_in_factor
-        else:
-            zoom_factor = zoom_out_factor
-            self._zoom *= zoom_out_factor
-
-        # 极限保护：防止缩成一个点或者放大到像素爆炸导致内存溢出
-        if self._zoom < 0.2:
-            self._zoom = 0.2
+        current = self.transform().m11() or 1.0
+        factor = zoom_in_factor if event.angleDelta().y() > 0 else zoom_out_factor
+        target = max(0.2, min(3.0, current * factor))
+        applied = target / current
+        if abs(applied - 1.0) < 1e-4:
             return
-        if self._zoom > 3.0:
-            self._zoom = 3.0
-            return
-
-        # 核心：调用 Qt 底层矩阵缩放
-        self.scale(zoom_factor, zoom_factor)
+        self.scale(applied, applied)
+        self._zoom = self.transform().m11()
+        self.zoom_changed.emit(self._zoom)
 
     def mousePressEvent(self, event):
-        """接管鼠标中键按下：开启平移状态"""
-        if event.button() == Qt.MouseButton.MiddleButton:
+        """接管鼠标中键或空格+左键按下：开启平移状态"""
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            self._space_held and event.button() == Qt.MouseButton.LeftButton
+        ):
             self._is_panning = True
             self._pan_start = event.pos()
             # 把鼠标光标变成一个小抓手
@@ -1240,11 +1373,16 @@ class AEGISView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        """接管鼠标中键松开：结束平移"""
-        if event.button() == Qt.MouseButton.MiddleButton:
+        """接管鼠标中键或空格+左键松开：结束平移"""
+        if self._is_panning and event.button() in (
+            Qt.MouseButton.MiddleButton,
+            Qt.MouseButton.LeftButton,
+        ):
             self._is_panning = False
-            # 恢复正常箭头
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            # 恢复手型或正常箭头
+            self.setCursor(
+                Qt.CursorShape.OpenHandCursor if self._space_held else Qt.CursorShape.ArrowCursor
+            )
             event.accept()
             return
         super().mouseReleaseEvent(event)

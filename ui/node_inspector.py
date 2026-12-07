@@ -1,28 +1,36 @@
-from .i18n import (
-    QCheckBox,
-    QComboBox,
-    QLabel,
-    QPushButton,
-    QLineEdit,
-    tr,
-)
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from .i18n import (
+    QCheckBox,
+    QComboBox,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    tr,
+)
 from .material import FrostedPanel
 from .node_help import wiring_note
 from .theme import Theme
+from .workbench import (
+    ghost_button_qss,
+    make_icon_button,
+    outline_button_qss,
+    refresh_button_icon,
+)
 
 
 class NodeInspector(FrostedPanel):
-    """n8n-style right-side configuration panel for the selected node."""
+    """Flat right-side configuration inspector separated by 1px hairlines."""
+
+    close_requested = pyqtSignal()
 
     MODE_LABELS = {
         "纯图标": "icon",
@@ -48,16 +56,41 @@ class NodeInspector(FrostedPanel):
         self.setMaximumWidth(460)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(5, 5, 5, 5)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # ---- Flat Header section ----
         self.header = QFrame()
         self.header.setObjectName("inspectorHeader")
         header_layout = QVBoxLayout(self.header)
-        header_layout.setContentsMargins(20, 18, 20, 16)
-        header_layout.setSpacing(7)
+        header_layout.setContentsMargins(16, 12, 12, 12)
+        header_layout.setSpacing(8)
 
+        eyebrow_row = QHBoxLayout()
+        eyebrow_row.setContentsMargins(0, 0, 0, 0)
+        eyebrow_row.setSpacing(6)
         self.eyebrow = QLabel("节点配置")
+        self.status_badge = QLabel("")
+        self.status_badge.setObjectName("inspectorStatusBadge")
+        self.status_badge.hide()
+        self.btn_close = make_icon_button("close", "关闭面板", 24)
+        self.btn_close.clicked.connect(self.close_requested)
+        eyebrow_row.addWidget(self.eyebrow)
+        eyebrow_row.addWidget(self.status_badge)
+        eyebrow_row.addStretch()
+        eyebrow_row.addWidget(self.btn_close)
+        header_layout.addLayout(eyebrow_row)
+
+        identity_row = QHBoxLayout()
+        identity_row.setContentsMargins(0, 0, 0, 0)
+        identity_row.setSpacing(10)
+        self.icon_badge = QLabel("•")
+        self.icon_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon_badge.setFixedSize(36, 36)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(1)
         self.title = QLineEdit("未选择节点")
         self.title.setObjectName("nodeNameEditor")
         self.title.setFrame(False)
@@ -65,76 +98,109 @@ class NodeInspector(FrostedPanel):
         self.title.setToolTip(tr("单击即可修改画布上的节点名称"))
         self.title.editingFinished.connect(self._commit_node_name)
 
-        meta_row = QHBoxLayout()
-        meta_row.setContentsMargins(0, 0, 0, 0)
-        self.icon_badge = QLabel("•")
-        self.icon_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.icon_badge.setFixedSize(30, 30)
         self.category = QLabel("在画布中选择一个节点")
-        meta_row.addWidget(self.icon_badge)
-        meta_row.addWidget(self.category)
-        meta_row.addStretch()
-
-        header_layout.addWidget(self.eyebrow)
-        header_layout.addWidget(self.title)
-        header_layout.addLayout(meta_row)
+        title_col.addWidget(self.title)
+        title_col.addWidget(self.category)
+        identity_row.addWidget(self.icon_badge)
+        identity_row.addLayout(title_col, 1)
+        header_layout.addLayout(identity_row)
         root.addWidget(self.header)
 
+        # ---- Flat Quick-action row ----
         self.controls = QFrame()
         self.controls.setObjectName("inspectorControls")
-        controls_layout = QVBoxLayout(self.controls)
-        controls_layout.setContentsMargins(20, 14, 20, 14)
+        controls_layout = QHBoxLayout(self.controls)
+        controls_layout.setContentsMargins(16, 10, 16, 10)
         controls_layout.setSpacing(8)
 
-        mode_label = QLabel("画布显示")
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(self.MODE_LABELS.keys())
+        self.mode_combo.setToolTip("双击节点也可以快速切换图标/标准模式")
+        self.mode_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_combo.currentTextChanged.connect(self._on_mode_changed)
-        self.toggle_disabled = QPushButton("禁用节点")
-        self.toggle_disabled.clicked.connect(self._toggle_disabled)
-        self.mode_hint = QLabel("双击节点也可以快速切换图标/标准模式")
-        self.mode_hint.setWordWrap(True)
 
-        controls_layout.addWidget(mode_label)
-        controls_layout.addWidget(self.mode_combo)
+        self.toggle_disabled = QPushButton("禁用节点")
+        self.toggle_disabled.setProperty("aegis_icon", "block")
+        self.toggle_disabled.setIconSize(QSize(13, 13))
+        self.toggle_disabled.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_disabled.clicked.connect(self._toggle_disabled)
+
+        self.mode_hint = QLabel("双击节点也可以快速切换图标/标准模式")
+        self.mode_hint.hide()
+
+        controls_layout.addWidget(self.mode_combo, 1)
         controls_layout.addWidget(self.toggle_disabled)
-        controls_layout.addWidget(self.mode_hint)
         root.addWidget(self.controls)
 
+        # ---- Scrollable flat sections ----
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.form_host = QWidget()
+        self.form_layout = QVBoxLayout(self.form_host)
+        self.form_layout.setContentsMargins(0, 0, 0, 20)
+        self.form_layout.setSpacing(0)
+
+        # Parameters section (flush, hairline-separated, no outer box)
+        self.params_card = QFrame()
+        self.params_card.setObjectName("inspectorSection")
+        params_layout = QVBoxLayout(self.params_card)
+        params_layout.setContentsMargins(16, 14, 16, 14)
+        params_layout.setSpacing(6)
+
+        self.section_label = QLabel("参数")
+        params_layout.addWidget(self.section_label)
+
+        self.params_body = QVBoxLayout()
+        self.params_body.setContentsMargins(0, 0, 0, 0)
+        self.params_body.setSpacing(0)
+        params_layout.addLayout(self.params_body)
+
+        self.empty_label = QLabel("选择节点后，这里会显示它的全部配置。")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setWordWrap(True)
+        self.params_body.addWidget(self.empty_label)
+        self.form_layout.addWidget(self.params_card)
+
+        # Signal & Wiring section (flush, no outer box)
         self.routing_panel = QFrame()
         self.routing_panel.setObjectName("signalRoutingPanel")
         routing_layout = QVBoxLayout(self.routing_panel)
-        routing_layout.setContentsMargins(20, 14, 20, 14)
-        routing_layout.setSpacing(7)
+        routing_layout.setContentsMargins(16, 14, 16, 14)
+        routing_layout.setSpacing(8)
 
         self.routing_title = QLabel("输入来源")
+        self.routing_help = QLabel()
+        self.routing_help.setWordWrap(True)
         self.sources = QLabel()
+        self.sources.setObjectName("sourcesBox")
         self.sources.setTextFormat(Qt.TextFormat.PlainText)
         self.sources.setWordWrap(True)
         self.route_hint = QLabel()
+        self.route_hint.setObjectName("routeHintBanner")
         self.route_hint.setWordWrap(True)
         self.route_hint.setTextFormat(Qt.TextFormat.PlainText)
-        self.routing_help = QLabel()
-        self.routing_help.setWordWrap(True)
-        routing_layout.addWidget(self.routing_help)
+
         routing_layout.addWidget(self.routing_title)
+        routing_layout.addWidget(self.routing_help)
         routing_layout.addWidget(self.sources)
         routing_layout.addWidget(self.route_hint)
 
         self.advanced_toggle = QCheckBox("高级信号设置")
+        self.advanced_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         routing_layout.addWidget(self.advanced_toggle)
+
         advanced = QWidget()
         advanced_layout = QVBoxLayout(advanced)
-        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setContentsMargins(0, 4, 0, 0)
+        advanced_layout.setSpacing(6)
         routing_layout.addWidget(advanced)
         self.advanced_toggle.toggled.connect(advanced.setVisible)
         advanced.hide()
 
         output_port_label = QLabel("正在配置的输出点")
         self.output_port_combo = QComboBox()
-        self.output_port_combo.currentTextChanged.connect(
-            self._on_output_port_changed
-        )
+        self.output_port_combo.currentTextChanged.connect(self._on_output_port_changed)
         advanced_layout.addWidget(output_port_label)
         advanced_layout.addWidget(self.output_port_combo)
 
@@ -154,34 +220,22 @@ class NodeInspector(FrostedPanel):
         self.input_required.stateChanged.connect(self._on_signal_routing_changed)
         advanced_layout.addWidget(self.input_required)
 
-        self.section_label = QLabel("参数")
-        self.section_label.setContentsMargins(20, 14, 20, 4)
-
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.form_host = QWidget()
-        self.form_layout = QVBoxLayout(self.form_host)
-        self.form_layout.setContentsMargins(0, 0, 0, 20)
-        self.form_layout.setSpacing(0)
         self.form_layout.addWidget(self.routing_panel)
-        self.form_layout.addWidget(self.section_label)
         self.form_layout.addStretch()
+
         self.scroll.setWidget(self.form_host)
         root.addWidget(self.scroll, 1)
-
-        self.empty_label = QLabel("选择节点后，这里会显示它的全部配置。")
-        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setWordWrap(True)
-        self.form_layout.insertWidget(2, self.empty_label)
 
         self.apply_theme()
         self.show_empty()
 
     def _detach_form(self):
         if self._active_form:
-            self._active_form.config_changed.disconnect(self.refresh_wiring)
-            self.form_layout.removeWidget(self._active_form)
+            try:
+                self._active_form.config_changed.disconnect(self.refresh_wiring)
+            except (TypeError, RuntimeError):
+                pass
+            self.params_body.removeWidget(self._active_form)
             self._active_form.hide()
             self._active_form.setParent(None)
             self._active_form = None
@@ -196,6 +250,7 @@ class NodeInspector(FrostedPanel):
         self.title.blockSignals(False)
         self.category.setText("在画布中选择一个节点")
         self.icon_badge.setText("•")
+        self.status_badge.hide()
         self.empty_label.setText(message)
         self.empty_label.show()
         self.controls.setEnabled(False)
@@ -242,8 +297,9 @@ class NodeInspector(FrostedPanel):
 
         if node.widget:
             self._active_form = node.widget
+            node.widget.layout.setContentsMargins(0, 2, 0, 2)
             node.widget.config_changed.connect(self.refresh_wiring)
-            self.form_layout.insertWidget(2, node.widget)
+            self.params_body.addWidget(node.widget)
             node.widget.show()
         else:
             self.empty_label.setText("这个节点没有可配置参数。")
@@ -263,9 +319,14 @@ class NodeInspector(FrostedPanel):
         for inp, out, edge in getattr(scene, "connections", []):
             if inp.parentItem() is node:
                 label = f"{tr(out.parentItem().name)} · {tr(out.name)}"
-                if (node.node_type in {"物理点击", "连续物理点击"} and config.get("坐标模式") == "指定坐标"
-                        and out.parentItem().node_type == "视觉寻图"):
-                    hints.append(tr("寻图未命中时没有坐标。右键寻图节点添加分支，再把“找到目标”接到此处。"))
+                if (
+                    node.node_type in {"物理点击", "连续物理点击"}
+                    and config.get("坐标模式") == "指定坐标"
+                    and out.parentItem().node_type == "视觉寻图"
+                ):
+                    hints.append(
+                        tr("寻图未命中时没有坐标。右键寻图节点添加分支，再把“找到目标”接到此处。")
+                    )
                 if inp.name != "IN":
                     label += f" → {inp.name}"
                 if edge.is_feedback:
@@ -276,7 +337,9 @@ class NodeInspector(FrostedPanel):
         if forward_count > 1:
             sources.append(tr("多条进线会等全部分支结束，至少一条触发才执行。"))
         self.sources.setText("\n".join(sources) if sources else tr("无进线"))
-        if not sources and "输入连线" in (config.get(key) for key in ("写入来源", "展示来源", "判断来源", "提示词来源")):
+        if not sources and "输入连线" in (
+            config.get(key) for key in ("写入来源", "展示来源", "判断来源", "提示词来源")
+        ):
             hints.append(tr("当前模式需要进线。连接上游，或在参数中切换来源。"))
         for port, output in node.get_signal_config()["outputs"].items():
             if output["value"].strip():
@@ -290,10 +353,44 @@ class NodeInspector(FrostedPanel):
         node = self.current_node
         self.refresh_wiring()
         self.toggle_disabled.setText("启用节点" if node.is_disabled else "禁用节点")
-        badge_text = Theme.text_on_color(node.category_color).name()
-        self.icon_badge.setStyleSheet(
-            f"background: {node.category_color.name()}; color: {badge_text}; border-radius: 9px; font-weight: 800;"
+        self.toggle_disabled.setProperty("aegis_icon", "check" if node.is_disabled else "block")
+        refresh_button_icon(
+            self.toggle_disabled,
+            Theme.STATUS_SUCCESS if node.is_disabled else Theme.NODE_TEXT_DIM,
+            13,
         )
+
+        accent = node.category_color
+        fg = QColor(accent)
+        if not Theme.is_dark():
+            lum = (fg.red() * 299 + fg.green() * 587 + fg.blue() * 114) / 1000
+            if lum > 155:
+                fg = fg.darker(135)
+        fill = Theme.rgba(accent, 36 if Theme.is_dark() else 28)
+        self.icon_badge.setStyleSheet(
+            f"background: {fill}; color: {fg.name()};"
+            f"border: none; border-radius: 6px; font-size: 15px; font-weight: 800;"
+        )
+
+        status_meta = {
+            "Running": ("运行中", Theme.STATUS_RUNNING),
+            "Success": ("成功", Theme.STATUS_SUCCESS),
+            "Failed": ("执行失败", Theme.STATUS_FAILED),
+            "Skipped": ("已跳过", Theme.STATUS_SKIPPED),
+            "Disabled": ("已禁用", Theme.STATUS_SKIPPED),
+        }
+        status_key = "Disabled" if node.is_disabled else node.exec_status
+        if status_key in status_meta:
+            label, color = status_meta[status_key]
+            self.status_badge.setText(label)
+            self.status_badge.setStyleSheet(
+                f"background: {Theme.rgba(color, 34)}; color: {color.name()};"
+                f"border: none; border-radius: 4px;"
+                f"padding: 1px 6px; font-size: 10px; font-weight: 700;"
+            )
+            self.status_badge.show()
+        else:
+            self.status_badge.hide()
 
     def _on_mode_changed(self, label):
         if self.current_node:
@@ -383,6 +480,17 @@ class NodeInspector(FrostedPanel):
         self.refresh_wiring()
 
     def apply_theme(self):
+        dark = Theme.is_dark()
+        line = Theme.hairline()
+        border = Theme.input_border_subtle()
+        accent = Theme.accent().name()
+        warn_color = QColor(Theme.LOG_WARN)
+        if not dark:
+            lum = (warn_color.red() * 299 + warn_color.green() * 587 + warn_color.blue() * 114) / 1000
+            if lum > 140:
+                warn_color = warn_color.darker(148)
+        warn_bg = Theme.rgba(warn_color, 26 if dark else 20)
+
         self.setStyleSheet(f"""
             QFrame {{ background: transparent; border: none; }}
             QLabel {{ color: {Theme.NODE_TEXT.name()}; background: transparent; }}
@@ -391,83 +499,109 @@ class NodeInspector(FrostedPanel):
                 border: none;
             }}
             QComboBox, QLineEdit {{
-                background: {Theme.INPUT_BG}; color: {Theme.INPUT_TEXT};
-                border: 1px solid {Theme.INPUT_BORDER}; border-radius: 7px;
-                padding: 7px 9px; min-height: 22px;
+                background: {Theme.subtle_fill(12)}; color: {Theme.INPUT_TEXT};
+                border: 1px solid {border}; border-radius: 5px;
+                padding: 5px 8px; min-height: 20px; font-size: 12px;
             }}
-            QPushButton {{
-                background: {Theme.glass_surface(Theme.NODE_BG)}; color: {Theme.NODE_TEXT.name()};
-                border: 1px solid {Theme.INPUT_BORDER}; border-radius: 7px;
-                padding: 8px;
+            QComboBox:hover, QLineEdit:hover {{
+                border-color: {Theme.rgba(Theme.accent(), 145)};
             }}
-            QPushButton:hover, QPushButton:focus, QComboBox:focus, QLineEdit:focus {{
-                border-color: {Theme.PORT_BG_HOVER.name()};
+            QComboBox:focus, QLineEdit:focus {{
+                background: {Theme.INPUT_BG};
+                border-color: {accent};
             }}
             QCheckBox {{
                 color: {Theme.NODE_TEXT_DIM.name()};
-                spacing: 6px;
-                padding: 2px;
+                spacing: 7px;
+                padding: 2px 0;
+                font-size: 12px;
             }}
             QCheckBox:checked {{ color: {Theme.NODE_TEXT.name()}; }}
         """)
-        # Scope panel styles to the frames themselves.  An unscoped border on a
-        # parent stylesheet is inherited by its labels and looks like a row of
-        # accidental underlines.
-        self.header.setStyleSheet(f"""
-            QFrame#inspectorHeader {{
-                background: {Theme.glass_surface(Theme.NODE_BG)};
-                border: 1px solid {Theme.INPUT_BORDER};
-                border-radius: 11px;
-            }}
-        """)
-        self.controls.setStyleSheet("""
-            QFrame#inspectorControls {
-                background: transparent;
-                border: none;
-            }
-        """)
+        self.header.setStyleSheet(
+            f"QFrame#inspectorHeader {{ background: transparent; border: none; border-bottom: 1px solid {line}; }}"
+        )
+        self.controls.setStyleSheet(
+            f"QFrame#inspectorControls {{ background: transparent; border: none; border-bottom: 1px solid {line}; }}"
+        )
+        self.params_card.setStyleSheet(
+            f"QFrame#inspectorSection {{ background: transparent; border: none; border-bottom: 1px solid {line}; }}"
+        )
+        self.routing_panel.setStyleSheet(
+            "QFrame#signalRoutingPanel { background: transparent; border: none; }"
+        )
+        self.toggle_disabled.setStyleSheet(
+            outline_button_qss(radius=5, padding="5px 10px") + "QPushButton { font-size: 12px; min-height: 20px; }"
+        )
+        self.btn_close.setStyleSheet(ghost_button_qss(radius=4, padding="0"))
+        refresh_button_icon(self.btn_close, Theme.NODE_TEXT_DIM, 12)
         self.routing_title.setStyleSheet(
-            f"color: {Theme.NODE_TEXT.name()}; font-size: 12px; font-weight: 700; border: none;"
+            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 11px; font-weight: 700;"
         )
         self.routing_help.setStyleSheet(
-            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 10px; border: none;"
+            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 11px;"
         )
+        self.sources.setStyleSheet(f"""
+            QLabel#sourcesBox {{
+                background: {Theme.subtle_fill(10)};
+                color: {Theme.NODE_TEXT.name()};
+                border: none;
+                border-left: 2px solid {accent};
+                border-radius: 2px;
+                padding: 6px 9px;
+                font-size: 12px;
+            }}
+        """)
+        self.route_hint.setStyleSheet(f"""
+            QLabel#routeHintBanner {{
+                background: {warn_bg};
+                color: {warn_color.name()};
+                border: none;
+                border-left: 2px solid {warn_color.name()};
+                border-radius: 2px;
+                padding: 6px 9px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+        """)
         self.eyebrow.setStyleSheet(
-            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 9px; font-weight: 700; letter-spacing: 1px; border: none;"
+            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 10px; font-weight: 700; letter-spacing: 0.8px;"
         )
         self.title.setStyleSheet(f"""
             QLineEdit#nodeNameEditor {{
                 color: {Theme.NODE_TEXT.name()};
                 background: transparent;
-                font-size: 18px;
-                font-weight: 750;
+                font-size: 15px;
+                font-weight: 700;
                 border: 1px solid transparent;
-                border-radius: 6px;
-                padding: 2px 5px;
+                border-radius: 4px;
+                padding: 1px 4px;
+                min-height: 22px;
             }}
             QLineEdit#nodeNameEditor:hover:!read-only {{
-                background: {Theme.INPUT_BG};
-                border-color: {Theme.INPUT_BORDER};
+                background: {Theme.subtle_fill(14)};
             }}
             QLineEdit#nodeNameEditor:focus {{
                 background: {Theme.INPUT_BG};
-                border-color: {Theme.PORT_BG_HOVER.name()};
+                border-color: {accent};
             }}
             QLineEdit#nodeNameEditor:read-only {{
                 color: {Theme.NODE_TEXT_DIM.name()};
             }}
         """)
         self.category.setStyleSheet(
-            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 11px; border: none;"
+            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 11px; padding-left: 4px;"
         )
         self.section_label.setStyleSheet(
-            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 10px; font-weight: 700; letter-spacing: 1px; border: none;"
-        )
-        self.mode_hint.setStyleSheet(
-            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 10px; border: none;"
+            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 11px; font-weight: 700;"
         )
         self.empty_label.setStyleSheet(
-            f"color: {Theme.NODE_TEXT_DIM.name()}; padding: 30px;"
+            f"color: {Theme.NODE_TEXT_DIM.name()}; font-size: 12px; padding: 18px 8px;"
         )
         if self.current_node:
             self.refresh_node_state()
+        else:
+            self.icon_badge.setStyleSheet(
+                f"background: {Theme.subtle_fill(12)}; color: {Theme.NODE_TEXT_DIM.name()};"
+                f"border: none; border-radius: 6px; font-size: 15px;"
+            )

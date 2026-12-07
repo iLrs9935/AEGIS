@@ -84,6 +84,53 @@ class UIInteractionTests(QtTestCase):
                 stop_event.clear()
             window.close()
 
+    def test_workbench_node_library_quick_palette_and_overlays(self):
+        window = MainWindow()
+        try:
+            # Empty canvas shows onboarding card
+            self.assertFalse(window.empty_canvas_hint.isHidden())
+
+            # Node library filters in both Chinese and English
+            lib = window.sidebar_widget.library
+            lib.search.setText("Wait")
+            visible_names = []
+            for i in range(lib.tree.topLevelItemCount()):
+                parent = lib.tree.topLevelItem(i)
+                if parent.isHidden():
+                    continue
+                for j in range(parent.childCount()):
+                    child = parent.child(j)
+                    if not child.isHidden():
+                        visible_names.append(child.data(0, 0x0100))
+            self.assertIn("等待时间", visible_names)
+
+            # Quick node palette spawns a node and hides empty hint
+            window.open_quick_node_palette()
+            window.quick_palette.search.setText("等待时间")
+            window.quick_palette._commit_current()
+            nodes = [i for i in window.scene.items() if isinstance(i, NodeItem)]
+            self.assertEqual(len(nodes), 1)
+            self.assertTrue(window.empty_canvas_hint.isHidden())
+            self.assertFalse(window.inspector.isHidden())
+
+            # Inspector close button clears selection & hides inspector
+            window.inspector.btn_close.click()
+            self.assertTrue(window.inspector.isHidden())
+            self.assertEqual(window.scene.selectedItems(), [])
+
+            # Log panel toggle and zoom controls
+            window.toggle_log_panel()
+            self.assertTrue(window.log_panel.isHidden())
+            window.toggle_log_panel()
+            self.assertFalse(window.log_panel.isHidden())
+
+            window.view.set_zoom(1.5)
+            self.assertEqual(window.canvas_overlay.zoom_label.text(), "150%")
+            window.view.set_zoom(1.0)
+            self.assertEqual(window.canvas_overlay.zoom_label.text(), "100%")
+        finally:
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

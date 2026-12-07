@@ -204,6 +204,7 @@ class Theme:
         "时间": "#EAB308",
         "触发": "#22C55E",
         "视觉": "#EC4899",
+        "OK-WW": "#14B8A6",
         "General": "#6366F1",
     }
 
@@ -351,20 +352,21 @@ class Theme:
 
     @classmethod
     def menu_stylesheet(cls) -> str:
-        """Shared context-menu styling; no caller owns literal text colors."""
+        """Shared flat context-menu styling; no caller owns literal text colors."""
+        line = cls.hairline()
         return f"""
             QMenu {{
                 background-color: {cls.MENU_BG.name()};
                 color: {cls.MENU_TEXT.name()};
-                border: 1px solid {cls.MENU_BORDER.name()};
-                border-radius: 10px;
-                padding: 5px;
+                border: 1px solid {line};
+                border-radius: 6px;
+                padding: 4px;
             }}
             QMenu::item {{
-                padding: 6px 22px 6px 12px;
+                padding: 6px 20px 6px 10px;
                 min-width: 110px;
                 background-color: transparent;
-                border-radius: 6px;
+                border-radius: 4px;
             }}
             QMenu::item:selected {{
                 background-color: {cls.UI_HIGHLIGHT};
@@ -373,13 +375,151 @@ class Theme:
             QMenu::item:disabled {{ color: {cls.DISABLED_TEXT.name()}; }}
             QMenu::separator {{
                 height: 1px;
-                background-color: {cls.MENU_SEPARATOR.name()};
+                background-color: {line};
                 margin: 4px 6px;
             }}
             QMenu::indicator:checked {{
-                background-color: {cls.PORT_BG_HOVER.name()};
-                border-radius: 4px;
+                background-color: {cls.accent().name()};
+                border-radius: 3px;
             }}
+        """
+
+
+    # ------------------------------------------------------------------
+    # Workbench design system
+    # ------------------------------------------------------------------
+    @staticmethod
+    def rgba(color, alpha) -> str:
+        color = QColor(color)
+        return f"rgba({color.red()}, {color.green()}, {color.blue()}, {int(alpha)})"
+
+    @classmethod
+    def is_dark(cls) -> bool:
+        return QColor(cls.BG_COLOR).lightness() < 128
+
+    @classmethod
+    def accent(cls) -> QColor:
+        candidate = QColor(cls.PORT_BG_HOVER)
+        if not cls.is_dark():
+            lum = (candidate.red() * 299 + candidate.green() * 587 + candidate.blue() * 114) / 1000
+            if lum > 150:
+                return QColor(cls.UI_HIGHLIGHT)
+        return candidate
+
+    @classmethod
+    def panel_surface(cls) -> QColor:
+        """Flat surface color for chrome (toolbar, sidebar, inspector, log)."""
+        return QColor(cls.BG_COLOR)
+
+    @classmethod
+    def hairline_color(cls) -> QColor:
+        """Quiet 1px structural divider derived from theme contrast."""
+        base = QColor(cls.NODE_TEXT)
+        base.setAlpha(28 if cls.is_dark() else 30)
+        return base
+
+    @classmethod
+    def hairline(cls) -> str:
+        c = cls.hairline_color()
+        return f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()})"
+
+    @classmethod
+    def subtle_fill(cls, strength=14) -> str:
+        c = QColor(cls.NODE_TEXT)
+        return f"rgba({c.red()}, {c.green()}, {c.blue()}, {int(strength)})"
+
+    @classmethod
+    def input_border_subtle(cls) -> str:
+        c = QColor(cls.NODE_TEXT)
+        return f"rgba({c.red()}, {c.green()}, {c.blue()}, {34 if cls.is_dark() else 38})"
+
+    @classmethod
+    def app_stylesheet(cls) -> str:
+        """Window-wide flat QSS: inputs, scrollbars, menus, dialogs and tooltips."""
+        from .workbench import indicator_image  # local import avoids a cycle
+
+        text = cls.NODE_TEXT.name()
+        muted = cls.NODE_TEXT_DIM.name()
+        accent = cls.accent().name()
+        border = cls.input_border_subtle()
+        line = cls.hairline()
+        handle = cls.rgba(cls.NODE_TEXT_DIM, 72)
+        handle_hover = cls.rgba(cls.NODE_TEXT_DIM, 140)
+        chevron = indicator_image("chevron", cls.NODE_TEXT_DIM)
+        check = indicator_image("check", cls.text_on_color(cls.accent()))
+        return f"""
+            QMainWindow, QDialog, QMessageBox, QInputDialog {{
+                background: {cls.BG_COLOR.name()};
+                color: {text};
+            }}
+            QLabel, QCheckBox, QRadioButton {{ color: {text}; }}
+            QToolTip {{
+                background: {cls.TOOLTIP_BG.name()};
+                color: {cls.TOOLTIP_TEXT.name()};
+                border: 1px solid {line};
+                border-radius: 4px;
+                padding: 5px 8px;
+            }}
+            QSplitter::handle {{ background: {line}; }}
+            QSplitter::handle:hover {{ background: {accent}; }}
+
+            QScrollBar:vertical {{
+                background: transparent; width: 8px; margin: 0;
+            }}
+            QScrollBar:horizontal {{
+                background: transparent; height: 8px; margin: 0;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {handle}; border-radius: 3px; min-height: 28px; margin: 2px;
+            }}
+            QScrollBar::handle:horizontal {{
+                background: {handle}; border-radius: 3px; min-width: 28px; margin: 2px;
+            }}
+            QScrollBar::handle:hover {{ background: {handle_hover}; }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+            QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+
+            QComboBox::drop-down {{
+                subcontrol-origin: padding; subcontrol-position: center right;
+                width: 24px; border: none; background: transparent;
+            }}
+            QComboBox::down-arrow {{ image: url("{chevron}"); width: 9px; height: 9px; }}
+            QComboBox QAbstractItemView {{
+                background: {cls.MENU_BG.name()};
+                color: {cls.MENU_TEXT.name()};
+                border: 1px solid {line};
+                border-radius: 5px;
+                padding: 3px;
+                outline: none;
+                selection-background-color: {cls.UI_HIGHLIGHT};
+                selection-color: {cls.UI_HIGHLIGHT_TEXT};
+            }}
+            QCheckBox::indicator {{
+                width: 15px; height: 15px; border-radius: 3px;
+                border: 1px solid {border}; background: {cls.INPUT_BG};
+            }}
+            QCheckBox::indicator:hover {{ border-color: {accent}; }}
+            QCheckBox::indicator:checked {{
+                background: {accent}; border-color: {accent};
+                image: url("{check}");
+            }}
+            QDialog QLineEdit, QInputDialog QLineEdit, QDialog QSpinBox, QInputDialog QSpinBox {{
+                background: {cls.INPUT_BG}; color: {cls.INPUT_TEXT};
+                border: 1px solid {border}; border-radius: 4px; padding: 5px 8px;
+            }}
+            QDialog QPushButton, QMessageBox QPushButton, QInputDialog QPushButton {{
+                background: {cls.subtle_fill(18)}; color: {text};
+                border: none; border-radius: 4px;
+                padding: 6px 16px; min-width: 64px;
+            }}
+            QDialog QPushButton:hover, QMessageBox QPushButton:hover, QInputDialog QPushButton:hover {{
+                background: {cls.subtle_fill(30)};
+            }}
+            QDialog QPushButton:default, QMessageBox QPushButton:default {{
+                background: {cls.UI_HIGHLIGHT}; color: {cls.UI_HIGHLIGHT_TEXT};
+            }}
+            QMessageBox QLabel {{ color: {text}; }}
+            QLabel[role="muted"] {{ color: {muted}; }}
         """
 
 
